@@ -123,8 +123,11 @@
               <button id="btn-next-day" class="btn btn-sm" title="Следующий день">День →</button>
               <button id="btn-go-today" class="btn btn-sm btn-ghost">Сегодня</button>
             </div>
-            <div class="row-gap">
+            <div class="row-gap wrap">
               <span id="day-duration-badge" class="pill pill-muted">⏱ 0 мин</span>
+              <button id="btn-pull-next-task" class="btn btn-sm btn-ghost" title="Сделал всё раньше? Подтянуть следующую задачу с завтра на сегодня (без дубля)">
+                ⚡ Взять задачу с завтра
+              </button>
               <button id="btn-carry-unfinished" class="btn btn-sm btn-ghost" title="Перенести невыполненные задачи этого дня на следующий день">
                 Невыполненные → на завтра
               </button>
@@ -185,8 +188,9 @@
               <span>+1 факт дня / заметка (что понял или сделал)</span>
               <input type="text" id="day-fact" placeholder="Например: поднял свой systemd-сервис и разобрался с lsof +L1" />
             </label>
-            <div class="row-end">
-              <button id="btn-save-day" class="btn btn-primary btn-sm">Сохранить итог дня</button>
+            <div class="row-between wrap" style="margin-top:10px;">
+              <span class="muted" style="font-size:0.79rem;">При сохранении вечером план на завтра сам пересчитается без дублей (экзамены и праздники не двигаются).</span>
+              <button id="btn-save-day" class="btn btn-primary btn-sm">Сохранить итог дня и обновить план</button>
             </div>
 
             <div class="divider"></div>

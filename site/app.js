@@ -1275,6 +1275,155 @@ $("selected-date-picker").addEventListener("change", (e) => {
   }
 });
 
+const TECH_TOKENS = new Set([
+  "systemd", "journalctl", "sigterm", "sigkill", "inodes", "lsof", "sadservers",
+  "oom", "iostat", "vmstat", "bash", "grep", "awk", "sed", "tcp", "udp", "cidr",
+  "nat", "dns", "dig", "tls", "sni", "nginx", "502", "504", "tcpdump", "docker",
+  "dockerfile", "cgroups", "namespaces", "compose", "multi-stage", "git", "rebase",
+  "gitlab", "github", "actions", "stepik", "canary", "blue-green", "kubernetes",
+  "k8s", "kubectl", "apiserver", "etcd", "deployment", "statefulset", "daemonset",
+  "ingress", "coredns", "configmap", "secret", "pvc", "helm", "killercoda",
+  "liveness", "readiness", "prestop", "crashloopbackoff", "oomkilled", "terraform",
+  "tfstate", "ansible", "prometheus", "grafana", "loki", "elk", "postgres",
+  "postgresql", "pg_dump", "pgbouncer", "patroni", "созыкин", "семаев", "слёрм",
+]);
+
+function extractTokens(text) {
+  const stop = new Set(["практика", "урок", "уроки", "курс", "день", "задача", "недели", "база", "свой", "свою", "свое", "через", "после", "перед", "сегодня", "завтра"]);
+  return new Set(
+    String(text || "")
+      .toLowerCase()
+      .split(/[^a-zа-яё0-9_-]+/i)
+      .filter((w) => w.length >= 4 && !stop.has(w))
+  );
+}
+
+function isFixedHolidayOrWeekend(iso) {
+  const dow = parseIsoLocal(iso).getDay();
+  if (dow === 0 || dow === 6) return true;
+  // Новогодние выходные не заполняем учебными задачами автоматически
+  if (iso >= "2026-12-31" && iso <= "2027-01-02") return true;
+  // День экзамена 3 февраля не трогаем
+  if (iso === "2027-02-03") return true;
+  return false;
+}
+
+function pullNextStudyTaskToDate(targetIso) {
+  const futureDates = Object.keys(state.scheduledTasks || {})
+    .filter((d) => d > targetIso)
+    .sort();
+
+  for (const d of futureDates) {
+    const arr = state.scheduledTasks[d] || [];
+    const idx = arr.findIndex((t) => !t.done && !t.fixedDate);
+    if (idx >= 0) {
+      const [pulled] = arr.splice(idx, 1);
+      setTasksForDate(d, arr);
+      const targetArr = state.scheduledTasks[targetIso] || [];
+      targetArr.push(pulled);
+      setTasksForDate(targetIso, targetArr);
+      return { fromDate: d, task: pulled };
+    }
+  }
+  return null;
+}
+
+function rebalanceUpcomingPlan(fromIso, factText) {
+  const doneTodayText = (state.scheduledTasks[fromIso] || [])
+    .filter((t) => t.done)
+    .map((t) => t.title)
+    .join(" ");
+  const coveredTokens = extractTokens(`${doneTodayText} ${factText || ""}`);
+
+  let deduped = 0;
+  // 1. Убираем дубли на ближайшие 3 дня, если тема уже выполнена сегодня
+  if (coveredTokens.size > 0) {
+    for (let offset = 1; offset <= 3; offset++) {
+      const checkIso = addDaysIso(fromIso, offset);
+      const arr = state.scheduledTasks[checkIso];
+      if (!arr || !arr.length) continue;
+      const kept = [];
+      for (const task of arr) {
+        if (task.done || task.fixedDate) {
+          kept.push(task);
+          continue;
+        }
+        const tTokens = extractTokens(task.title);
+        if (!tTokens.size) {
+          kept.push(task);
+          continue;
+        }
+        let overlap = 0;
+        let techOverlap = 0;
+        for (const w of tTokens) {
+          if (coveredTokens.has(w)) {
+            overlap++;
+            if (TECH_TOKENS.has(w)) techOverlap++;
+          }
+        }
+        const ratio = overlap / tTokens.size;
+        if (ratio >= 0.55 || techOverlap >= 2) {
+          deduped++;
+        } else {
+          kept.push(task);
+        }
+      }
+      if (kept.length !== arr.length) {
+        setTasksForDate(checkIso, kept);
+      }
+    }
+  }
+
+  // 2. Если следующий рабочий день остался без учебных задач (ты сделал его заранее!) — подтягиваем очередь вперёд
+  let shiftedDays = 0;
+  const allFutureWeekdays = [];
+  let cursor = addDaysIso(fromIso, 1);
+  for (let i = 0; i < 65; i++) {
+    if (!isFixedHolidayOrWeekend(cursor)) allFutureWeekdays.push(cursor);
+    cursor = addDaysIso(cursor, 1);
+  }
+
+  for (let i = 0; i < allFutureWeekdays.length - 1; i++) {
+    const dayIso = allFutureWeekdays[i];
+    const dayArr = state.scheduledTasks[dayIso] || [];
+    const movableHere = dayArr.filter((t) => !t.done && !t.fixedDate);
+    if (movableHere.length > 0) {
+      // Как только встретили непустой учебный день — очередь дальше в порядке
+      if (i === 0) break;
+      continue;
+    }
+    // Ищем ближайший следующий будний день, где есть незавершённые переносимые задачи
+    let donorIdx = -1;
+    for (let j = i + 1; j < allFutureWeekdays.length; j++) {
+      const dArr = state.scheduledTasks[allFutureWeekdays[j]] || [];
+      if (dArr.some((t) => !t.done && !t.fixedDate)) {
+        donorIdx = j;
+        break;
+      }
+    }
+    if (donorIdx < 0) break;
+
+    const donorIso = allFutureWeekdays[donorIdx];
+    const donorArr = state.scheduledTasks[donorIso] || [];
+    const toMove = donorArr.filter((t) => !t.done && !t.fixedDate);
+    const stayDonor = donorArr.filter((t) => t.done || t.fixedDate);
+
+    setTasksForDate(donorIso, stayDonor);
+    setTasksForDate(dayIso, [...dayArr, ...toMove]);
+    shiftedDays++;
+  }
+
+  return { deduped, shiftedDays };
+}
+
+$("btn-pull-next-task").addEventListener("click", () => {
+  const res = pullNextStudyTaskToDate(selectedDate);
+  if (!res) return toast("В будущих днях больше нет свободных задач для переноса.");
+  markDirty();
+  renderAll();
+  toast(`⚡ Задача с ${res.fromDate} перенесена на ${selectedDate} (без дубля!)`);
+});
+
 $("btn-carry-unfinished").addEventListener("click", () => {
   const list = state.scheduledTasks[selectedDate] || [];
   const unfinished = list.filter((t) => !t.done);
@@ -1319,6 +1468,7 @@ $("task-title").addEventListener("input", () => renderSelectedDayPosts());
 $("day-fact").addEventListener("input", () => renderSelectedDayPosts());
 
 $("btn-save-day").addEventListener("click", () => {
+  const factVal = $("day-fact").value.trim();
   const entry = {
     date: selectedDate,
     habits: {
@@ -1326,16 +1476,22 @@ $("btn-save-day").addEventListener("click", () => {
       jobs: $("h-jobs").checked,
       ege: $("h-ege").checked,
     },
-    fact: $("day-fact").value.trim(),
+    fact: factVal,
   };
   state.dailyLogs = state.dailyLogs || [];
   const idx = state.dailyLogs.findIndex((l) => l.date === selectedDate);
   if (idx >= 0) state.dailyLogs[idx] = entry;
   else state.dailyLogs.push(entry);
+
+  const { deduped, shiftedDays } = rebalanceUpcomingPlan(selectedDate, factVal);
   markDirty();
-  renderHeaderAndKpis();
-  renderSelectedDayHabitsAndLogs();
-  toast(`Итог за ${selectedDate} записан!`);
+  renderAll();
+
+  if (deduped > 0 || shiftedDays > 0) {
+    toast(`Итог сохранён! План обновлён: дублей убрано ${deduped}, дней подтянуто вперёд ${shiftedDays}.`);
+  } else {
+    toast(`Итог за ${selectedDate} сохранён! План на завтра актуален.`);
+  }
 });
 
 $("btn-filter-60-upcoming").addEventListener("click", () => {
