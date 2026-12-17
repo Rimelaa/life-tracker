@@ -1,0 +1,1470 @@
+/* Life & DevOps AI Tracker — Private Vault Edition
+ * - 0 bytes of personal data in public repo / Pages bundle
+ * - Reads & writes directly to private GitHub Vault repo (or local dev vault on 127.0.0.1)
+ * - Full calendar scheduling for past/today/future days with time intervals
+ */
+
+const LS_AUTH = "lt_vault_auth_v2";
+const LS_CACHE = "lt_vault_cache_v2";
+
+let state = null;
+let stateSha = null;
+let feed = { posts: [], totalInSavebot: 0, exportedCount: 0, syncedAt: null };
+let reviews = { latest: null, history: [] };
+
+let selectedDate = localDateIso(new Date());
+let currentFilter = "current-week";
+let searchQuery = "";
+let plan60Mode = "upcoming"; // "upcoming" | "all"
+let dirty = false;
+let savingInFlight = false;
+let autoSaveTimer = null;
+let authMode = "github"; // "github" | "local"
+
+const $ = (id) => document.getElementById(id);
+
+/* ---------- DATE & ENCODING HELPERS (BUG-FREE LOCAL TIME & UTF-8) ---------- */
+
+function localDateIso(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function parseIsoLocal(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function addDaysIso(iso, delta) {
+  const dt = parseIsoLocal(iso);
+  dt.setDate(dt.getDate() + delta);
+  return localDateIso(dt);
+}
+
+const DOW_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+const DOW_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
+const MONTHS_SHORT = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+
+function formatHumanDate(iso) {
+  const dt = parseIsoLocal(iso);
+  const today = localDateIso();
+  let rel = "";
+  if (iso === today) rel = " • Сегодня";
+  else if (iso === addDaysIso(today, 1)) rel = " • Завтра";
+  else if (iso === addDaysIso(today, -1)) rel = " • Вчера";
+  return `${DOW_FULL[dt.getDay()]}, ${dt.getDate()} ${MONTHS_SHORT[dt.getMonth()]} ${dt.getFullYear()}${rel}`;
+}
+
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function base64ToUtf8(b64) {
+  const clean = b64.replace(/\s+/g, "");
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function escapeAttr(s) {
+  return escapeHtml(s).replace(/'/g, "&#39;");
+}
+
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+/* ---------- AUTH & VAULT STORAGE ---------- */
+
+function getAuthCfg() {
+  try {
+    return JSON.parse(localStorage.getItem(LS_AUTH) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function setAuthCfg(cfg) {
+  localStorage.setItem(LS_AUTH, JSON.stringify(cfg));
+}
+
+function isLocalhost() {
+  return location.hostname === "localhost" || location.hostname === "127.0.0.1";
+}
+
+async function ghFetchContentsMeta(cfg, path) {
+  const branch = cfg.branch || "main";
+  const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path}?ref=${encodeURIComponent(branch)}`;
+  const res = await fetch(url, {
+    cache: "no-store",
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      Accept: "application/vnd.github+json",
+    },
+  });
+  if (res.status === 401 || res.status === 403) {
+    throw new Error("Токен не подходит или нет доступа к приватному репозиторию " + cfg.repo);
+  }
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    throw new Error(`GitHub API HTTP ${res.status}`);
+  }
+  const meta = await res.json();
+  if (meta.content) {
+    return { sha: meta.sha, json: JSON.parse(base64ToUtf8(meta.content)) };
+  }
+  // Для файлов > 1 МБ запрашиваем raw
+  const rawJson = await ghFetchRawJson(cfg, path);
+  return { sha: meta.sha, json: rawJson };
+}
+
+async function ghFetchRawJson(cfg, path) {
+  const branch = cfg.branch || "main";
+  const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path}?ref=${encodeURIComponent(branch)}`;
+  const res = await fetch(url, {
+    cache: "no-store",
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      Accept: "application/vnd.github.raw+json",
+    },
+  });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+async function loadFromGithubVault(cfg) {
+  const stateData = await ghFetchContentsMeta(cfg, "data/state.json");
+  if (!stateData || !stateData.json) {
+    throw new Error(`В репозитории ${cfg.owner}/${cfg.repo} не найден data/state.json`);
+  }
+  stateSha = stateData.sha;
+  let remoteState = stateData.json;
+
+  // Проверяем локальный несохранённый черновик этого устройства
+  try {
+    const cached = JSON.parse(localStorage.getItem(LS_CACHE) || "null");
+    if (cached && cached.dirty && cached.state) {
+      const cTime = Date.parse(cached.state.meta?.updatedAt || 0);
+      const rTime = Date.parse(remoteState.meta?.updatedAt || 0);
+      if (cTime > rTime) {
+        remoteState = cached.state;
+        dirty = true;
+      }
+    }
+  } catch {}
+
+  state = normalizeState(remoteState);
+
+  const [feedJson, reviewsJson] = await Promise.all([
+    ghFetchRawJson(cfg, "data/savebot_feed.json").catch(() => null),
+    ghFetchRawJson(cfg, "data/ai_reviews.json").catch(() => null),
+  ]);
+  if (feedJson) feed = feedJson;
+  if (reviewsJson) reviews = reviewsJson;
+  authMode = "github";
+}
+
+async function loadFromLocalDevServer() {
+  const res = await fetch("/local-vault/data/state.json?t=" + Date.now(), { cache: "no-store" });
+  if (!res.ok) throw new Error("Локальный сервер хранилища не запущен (используй serve_local.bat)");
+  state = normalizeState(await res.json());
+  try {
+    const fRes = await fetch("/local-vault/data/savebot_feed.json?t=" + Date.now(), { cache: "no-store" });
+    if (fRes.ok) feed = await fRes.json();
+  } catch {}
+  try {
+    const rRes = await fetch("/local-vault/data/ai_reviews.json?t=" + Date.now(), { cache: "no-store" });
+    if (rRes.ok) reviews = await rRes.json();
+  } catch {}
+  authMode = "local";
+  dirty = false;
+}
+
+function normalizeState(s) {
+  s = s || {};
+  s.meta = s.meta || {
+    goalDate: "2027-09-01",
+    savedEur: 0,
+    targetSavedEur: 9000,
+    selectedLanguage: "Выберу в январе (DE / ES)",
+    currentDevopsWeek: 1,
+  };
+  s.deadlines = Array.isArray(s.deadlines) ? s.deadlines : [];
+  s.devopsWeeks = Array.isArray(s.devopsWeeks) ? s.devopsWeeks : [];
+  s.dailyLogs = Array.isArray(s.dailyLogs) ? s.dailyLogs : [];
+  s.interviews = Array.isArray(s.interviews) ? s.interviews : [];
+  s.readPostIds = Array.isArray(s.readPostIds) ? s.readPostIds : [];
+  s.scheduledTasks = s.scheduledTasks && typeof s.scheduledTasks === "object" ? s.scheduledTasks : {};
+  return s;
+}
+
+function markDirty() {
+  dirty = true;
+  state.meta.updatedAt = new Date().toISOString();
+  localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: true, state }));
+  updateSyncPill();
+
+  const cfg = getAuthCfg();
+  const autoSave = cfg.autoSave !== false;
+  if (autoSave && (authMode === "local" || (cfg.owner && cfg.repo && cfg.token))) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      saveStateNow(true);
+    }, 3000);
+  }
+}
+
+function updateSyncPill() {
+  const pill = $("sync-status");
+  if (savingInFlight) {
+    pill.textContent = "Сохранение…";
+    pill.className = "pill pill-warn";
+    return;
+  }
+  if (authMode === "local") {
+    pill.textContent = dirty ? "Локально (не сохранено)" : "💻 Локальный Vault";
+    pill.className = "pill " + (dirty ? "pill-warn" : "pill-ok");
+    return;
+  }
+  if (dirty) {
+    pill.textContent = "Есть несохранённые правки";
+    pill.className = "pill pill-warn";
+  } else {
+    pill.textContent = "🔒 Vault синхронизирован";
+    pill.className = "pill pill-ok";
+  }
+}
+
+async function saveStateNow(silent = false) {
+  if (savingInFlight || !state) return;
+  clearTimeout(autoSaveTimer);
+
+  if (authMode === "local") {
+    savingInFlight = true;
+    updateSyncPill();
+    try {
+      const res = await fetch("/local-vault/save-state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(state, null, 2),
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      dirty = false;
+      localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: false, state }));
+      if (!silent) toast("Сохранено в F:\\life-tracker-vault!");
+    } catch (e) {
+      if (!silent) toast("Ошибка локального сохранения: " + e.message);
+    } finally {
+      savingInFlight = false;
+      updateSyncPill();
+    }
+    return;
+  }
+
+  const cfg = getAuthCfg();
+  if (!cfg.owner || !cfg.repo || !cfg.token) {
+    switchTab("settings");
+    toast("Укажи токен приватного хранилища в Настройках");
+    return;
+  }
+
+  savingInFlight = true;
+  updateSyncPill();
+  const btn = $("btn-sync-gh");
+  btn.disabled = true;
+
+  try {
+    const branch = cfg.branch || "main";
+    const path = "data/state.json";
+    if (!stateSha) {
+      const cur = await ghFetchContentsMeta(cfg, path);
+      stateSha = cur?.sha || null;
+    }
+
+    const doPut = async (sha) => {
+      const b64 = utf8ToBase64(JSON.stringify(state, null, 2));
+      return fetch(
+        `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path}`,
+        {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${cfg.token}`,
+            Accept: "application/vnd.github+json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            message: `vault: update progress (${localDateIso()})`,
+            content: b64,
+            branch,
+            ...(sha ? { sha } : {}),
+          }),
+        }
+      );
+    };
+
+    let res = await doPut(stateSha);
+    // При 409 Conflict обновляем sha и повторяем 1 раз автоматически
+    if (res.status === 409) {
+      const latest = await ghFetchContentsMeta(cfg, path);
+      stateSha = latest?.sha || null;
+      res = await doPut(stateSha);
+    }
+
+    if (!res.ok) {
+      const errTxt = await res.text();
+      throw new Error(`${res.status}: ${errTxt.slice(0, 120)}`);
+    }
+
+    const out = await res.json();
+    if (out?.content?.sha) stateSha = out.content.sha;
+
+    dirty = false;
+    localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: false, state }));
+    if (!silent) toast("🔒 Прогресс сохранён в приватный Vault!");
+  } catch (e) {
+    toast("Ошибка сохранения: " + e.message);
+  } finally {
+    savingInFlight = false;
+    btn.disabled = false;
+    updateSyncPill();
+  }
+}
+
+async function triggerAiWorkflow() {
+  const cfg = getAuthCfg();
+  if (authMode !== "github" || !cfg.owner || !cfg.repo || !cfg.token) {
+    toast("Локально запусти F:\\life-tracker-vault\\sync.bat, либо войди через GitHub Token");
+    return;
+  }
+  const branch = cfg.branch || "main";
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/actions/workflows/ai-review.yml/dispatches`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg.token}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ref: branch }),
+      }
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    toast("ИИ-обзор запущен в приватном репозитории! Нажми «Подтянуть данные» через ~1 мин.");
+  } catch (e) {
+    toast("Не удалось запустить workflow: " + e.message);
+  }
+}
+
+/* ---------- SCHEDULE & TIME INTERVAL HELPERS ---------- */
+
+function getTasksForDate(iso) {
+  const arr = state.scheduledTasks?.[iso] || [];
+  return [...arr].sort((a, b) => (a.startTime || "99:99").localeCompare(b.startTime || "99:99"));
+}
+
+function setTasksForDate(iso, arr) {
+  state.scheduledTasks = state.scheduledTasks || {};
+  if (!arr || arr.length === 0) {
+    delete state.scheduledTasks[iso];
+  } else {
+    state.scheduledTasks[iso] = arr;
+  }
+}
+
+function calcMinutes(startTime, endTime) {
+  if (!startTime || !endTime) return 0;
+  const [sh, sm] = startTime.split(":").map(Number);
+  const [eh, em] = endTime.split(":").map(Number);
+  const diff = eh * 60 + em - (sh * 60 + sm);
+  return diff > 0 ? diff : 0;
+}
+
+function formatDuration(mins) {
+  if (mins <= 0) return "⏱ Без тайминга";
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h > 0 && m > 0) return `⏱ ${h} ч ${m} мин`;
+  if (h > 0) return `⏱ ${h} ч`;
+  return `⏱ ${m} мин`;
+}
+
+const CAT_LABELS = {
+  devops: "DevOps",
+  ege: "ЕГЭ / Сочинение",
+  career: "Карьера",
+  life: "Жизнь / Отдых",
+};
+
+/* ---------- RENDERING ---------- */
+
+function calcStreak() {
+  const activeDates = new Set((state.dailyLogs || []).map((l) => l.date));
+  // Также засчитываем день в серию, если в этот день выполнена хотя бы 1 запланированная задача
+  for (const [dt, tasks] of Object.entries(state.scheduledTasks || {})) {
+    if (tasks.some((t) => t.done)) activeDates.add(dt);
+  }
+  let streak = 0;
+  let curIso = localDateIso();
+  for (let i = 0; i < 365; i++) {
+    if (activeDates.has(curIso)) {
+      streak++;
+    } else if (i > 0) {
+      break;
+    }
+    curIso = addDaysIso(curIso, -1);
+  }
+  return streak;
+}
+
+function renderAll() {
+  if (!state) return;
+  renderHeaderAndKpis();
+  renderDateNavigator();
+  renderSelectedDaySchedule();
+  renderSelectedDayHabitsAndLogs();
+  renderSelectedDayPosts();
+  renderDeadlines();
+  renderPlan60Overview();
+  renderDevops();
+  renderSavebot();
+  renderAiReviews();
+  renderInterviews();
+  renderSettings();
+  updateSyncPill();
+}
+
+function renderHeaderAndKpis() {
+  const goal = parseIsoLocal(state.meta.goalDate || "2027-09-01");
+  const now = parseIsoLocal(localDateIso());
+  const daysLeft = Math.max(0, Math.round((goal - now) / 86400000));
+  $("days-left-badge").textContent = `осталось ${daysLeft} дн.`;
+
+  const allTopics = state.devopsWeeks.flatMap((w) => w.topics);
+  const doneTopics = allTopics.filter((t) => t.done).length;
+  const pct = allTopics.length ? Math.round((doneTopics / allTopics.length) * 100) : 0;
+  $("kpi-devops").textContent = `${pct}%`;
+  $("kpi-devops-bar").style.width = `${pct}%`;
+  $("kpi-devops-sub").textContent = `${doneTopics}/${allTopics.length} тем • Неделя ${state.meta.currentDevopsWeek}`;
+
+  const allSched = Object.values(state.scheduledTasks || {}).flat();
+  const doneSched = allSched.filter((t) => t.done).length;
+  const schedPct = allSched.length ? Math.round((doneSched / allSched.length) * 100) : 0;
+  $("kpi-sched").textContent = `${doneSched}/${allSched.length}`;
+  $("kpi-sched-bar").style.width = `${schedPct}%`;
+  $("kpi-sched-sub").textContent = `План по дням (${schedPct}%)`;
+
+  const saved = Number(state.meta.savedEur || 0);
+  const target = Number(state.meta.targetSavedEur || 9000);
+  const eurPct = target > 0 ? Math.min(100, Math.round((saved / target) * 100)) : 0;
+  $("kpi-eur").textContent = `€${saved.toLocaleString("ru-RU")}`;
+  $("kpi-eur-bar").style.width = `${eurPct}%`;
+  $("kpi-eur-sub").textContent = `Цель €${target.toLocaleString("ru-RU")} (${eurPct}%)`;
+
+  const ivs = state.interviews || [];
+  const offers = ivs.filter((i) => i.stage === "Оффер").length;
+  $("badge-interviews").textContent = ivs.length;
+  $("kpi-streak").textContent = `${calcStreak()} дн`;
+  $("kpi-interviews-sub").textContent = `Собесов: ${ivs.length} • Офферов: ${offers}`;
+  $("badge-savebot").textContent = feed.exportedCount || feed.posts?.length || 0;
+}
+
+function renderDateNavigator() {
+  $("selected-date-picker").value = selectedDate;
+  const today = localDateIso();
+
+  // Строим 7 дней вокруг выбранной даты (-2 .. +4)
+  const strip = $("week-strip");
+  const cells = [];
+  for (let offset = -2; offset <= 4; offset++) {
+    const iso = addDaysIso(selectedDate, offset);
+    const dt = parseIsoLocal(iso);
+    const tasks = getTasksForDate(iso);
+    const doneCnt = tasks.filter((t) => t.done).length;
+    const isSel = iso === selectedDate;
+    const isToday = iso === today;
+    const allDone = tasks.length > 0 && doneCnt === tasks.length;
+
+    cells.push(`<div class="day-pill ${isSel ? "selected" : ""} ${isToday ? "today" : ""}" data-pick-date="${iso}">
+      <div class="day-pill-dow">${DOW_SHORT[dt.getDay()]}${isToday ? " • сег" : ""}</div>
+      <div class="day-pill-num">${dt.getDate()} ${MONTHS_SHORT[dt.getMonth()]}</div>
+      <div class="day-pill-cnt ${allDone ? "all-done" : ""}">
+        ${tasks.length ? `${doneCnt}/${tasks.length} задач` : "свободно"}
+      </div>
+    </div>`);
+  }
+  strip.innerHTML = cells.join("");
+
+  strip.querySelectorAll("[data-pick-date]").forEach((el) => {
+    el.addEventListener("click", () => {
+      selectedDate = el.dataset.pickDate;
+      renderAll();
+    });
+  });
+}
+
+function renderSelectedDaySchedule() {
+  $("selected-day-heading").textContent = formatHumanDate(selectedDate);
+  const dt = parseIsoLocal(selectedDate);
+  const dow = dt.getDay();
+  if (dow === 0) {
+    $("selected-day-subtitle").textContent = "Воскресенье: курьерка 09:00–16:00 • Вечером отдых и 15 мин на план недели";
+  } else if (dow === 6) {
+    $("selected-day-subtitle").textContent = "Суббота: курьерка 09:00–16:00 • Вечером максимум 40 мин лёгкого чтения/откликов";
+  } else if (dow === 5) {
+    $("selected-day-subtitle").textContent = "Пятница разгрузки: повторение недели вслух до 17:00 без перегруза новой теорией";
+  } else {
+    $("selected-day-subtitle").textContent = "Будни: свободное окно до 17:00 (оптимум 2–2.5 ч фокуса, вечером после курьерки — отдых)";
+  }
+
+  const tasks = getTasksForDate(selectedDate);
+  const totalMins = tasks.reduce((acc, t) => acc + calcMinutes(t.startTime, t.endTime), 0);
+  const durBadge = $("day-duration-badge");
+  const isOverloaded = (dow >= 1 && dow <= 5 && totalMins > 240) || ((dow === 0 || dow === 6) && totalMins > 90);
+  durBadge.textContent = formatDuration(totalMins) + (isOverloaded ? " (многовато!)" : "");
+  durBadge.className = "pill " + (isOverloaded ? "pill-warn" : totalMins > 0 ? "pill-ok" : "pill-muted");
+
+  const box = $("day-schedule-list");
+  if (!tasks.length) {
+    box.innerHTML = `<div class="log-card"><span class="muted">На этот день пока нет задач по времени. Добавь слот ниже!</span></div>`;
+    return;
+  }
+
+  box.innerHTML = tasks
+    .map((t) => {
+      const timeLabel =
+        t.startTime && t.endTime
+          ? `${t.startTime} – ${t.endTime}`
+          : t.startTime
+          ? `с ${t.startTime}`
+          : "В любое время";
+      const catClass = `cat-${t.category || "devops"}`;
+      return `<div class="task-row ${t.done ? "done" : ""}">
+        <label class="task-left">
+          <input type="checkbox" ${t.done ? "checked" : ""} data-toggle-task="${escapeAttr(t.id)}" />
+          <div>
+            <div class="task-badges">
+              <span class="time-badge">${escapeHtml(timeLabel)}</span>
+              <span class="cat-badge ${catClass}">${escapeHtml(CAT_LABELS[t.category] || "Дело")}</span>
+            </div>
+            <div class="task-text">${escapeHtml(t.title)}</div>
+          </div>
+        </label>
+        <div class="task-actions">
+          <button type="button" class="icon-btn" data-edit-task="${escapeAttr(t.id)}" title="Изменить время или текст">✏️</button>
+          <button type="button" class="icon-btn" data-shift-task="${escapeAttr(t.id)}" title="Перенести на следующий день">→</button>
+          <button type="button" class="icon-btn" data-del-task="${escapeAttr(t.id)}" title="Удалить">✕</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  box.querySelectorAll("[data-toggle-task]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const list = state.scheduledTasks[selectedDate] || [];
+      const item = list.find((x) => x.id === cb.dataset.toggleTask);
+      if (item) {
+        item.done = cb.checked;
+        markDirty();
+        renderHeaderAndKpis();
+        renderDateNavigator();
+        renderSelectedDaySchedule();
+        renderPlan60Overview();
+      }
+    });
+  });
+
+  box.querySelectorAll("[data-edit-task]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const list = state.scheduledTasks[selectedDate] || [];
+      const item = list.find((x) => x.id === btn.dataset.editTask);
+      if (!item) return;
+      const newStart = prompt("Время начала (ЧЧ:ММ, можно пусто):", item.startTime || "");
+      if (newStart === null) return;
+      const newEnd = prompt("Время окончания (ЧЧ:ММ, можно пусто):", item.endTime || "");
+      if (newEnd === null) return;
+      const newTitle = prompt("Текст задачи:", item.title);
+      if (newTitle === null || !newTitle.trim()) return;
+      item.startTime = newStart.trim();
+      item.endTime = newEnd.trim();
+      item.title = newTitle.trim();
+      markDirty();
+      renderSelectedDaySchedule();
+      renderSelectedDayPosts();
+      renderPlan60Overview();
+    });
+  });
+
+  box.querySelectorAll("[data-shift-task]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const list = state.scheduledTasks[selectedDate] || [];
+      const idx = list.findIndex((x) => x.id === btn.dataset.shiftTask);
+      if (idx < 0) return;
+      const [moved] = list.splice(idx, 1);
+      setTasksForDate(selectedDate, list);
+      const nextIso = addDaysIso(selectedDate, 1);
+      const nextList = state.scheduledTasks[nextIso] || [];
+      nextList.push(moved);
+      setTasksForDate(nextIso, nextList);
+      markDirty();
+      renderAll();
+      toast(`Перенесено на ${nextIso}`);
+    });
+  });
+
+  box.querySelectorAll("[data-del-task]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const list = (state.scheduledTasks[selectedDate] || []).filter((x) => x.id !== btn.dataset.delTask);
+      setTasksForDate(selectedDate, list);
+      markDirty();
+      renderAll();
+    });
+  });
+}
+
+function renderSelectedDayHabitsAndLogs() {
+  $("habit-date-label").textContent = selectedDate === localDateIso() ? "сегодня" : selectedDate;
+  const existing = (state.dailyLogs || []).find((l) => l.date === selectedDate);
+  $("h-devops").checked = !!existing?.habits?.devops;
+  $("h-jobs").checked = !!existing?.habits?.jobs;
+  $("h-ege").checked = !!existing?.habits?.ege;
+  $("day-fact").value = existing?.fact || "";
+
+  const logs = [...(state.dailyLogs || [])]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 6);
+  const box = $("recent-logs");
+  if (!logs.length) {
+    box.innerHTML = `<p class="muted">Пока нет итогов дня. Вечером перед курьеркой запиши 1 короткий факт дня!</p>`;
+    return;
+  }
+  box.innerHTML = logs
+    .map((l) => {
+      const h = [
+        l.habits?.devops ? "DevOps" : null,
+        l.habits?.jobs ? "Карьера" : null,
+        l.habits?.ege ? "ЕГЭ/Язык" : null,
+      ].filter(Boolean);
+      return `<div class="log-card" style="cursor:pointer;" data-open-log-date="${escapeAttr(l.date)}">
+        <div class="row-between">
+          <strong>${escapeHtml(l.date)}</strong>
+          <span class="muted">${h.join(" • ") || "Заметка"}</span>
+        </div>
+        ${l.fact ? `<div style="margin-top:4px;">💡 ${escapeHtml(l.fact)}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+
+  box.querySelectorAll("[data-open-log-date]").forEach((el) => {
+    el.addEventListener("click", () => {
+      selectedDate = el.dataset.openLogDate;
+      renderAll();
+    });
+  });
+}
+
+const TOPIC_SYNONYMS = {
+  kubernetes: ["kubernetes", "k8s", "кубер", "helm", "pod", "ingress", "kubectl", "кластер", "minikube", "k3s"],
+  docker: ["docker", "докер", "контейнер", "dockerfile", "compose", "cgroups", "namespaces"],
+  linux: ["linux", "линукс", "bash", "systemd", "ubuntu", "ssh", "inode", "процесс", "oom", "lsof", "iostat", "journalctl"],
+  network: ["сеть", "сети", "nginx", "dns", "tcp", "http", "https", "tls", "sni", "vpn", "proxy", "502", "504", "tcpdump"],
+  cicd: ["ci/cd", "cicd", "gitlab", "github", "actions", "пайплайн", "деплой", "git", "rebase", "canary"],
+  iac: ["terraform", "терраформ", "tfstate", "ansible", "ансибл", "iac", "облак", "aws"],
+  monitoring: ["prometheus", "grafana", "loki", "elk", "мониторинг", "логи", "postgres", "pg_dump"],
+  career: ["собес", "собеседован", "резюме", "оффер", "отклик", "hr", "карьер", "star"],
+  ai: ["ии", "ai", "claude", "gemini", "gpt", "агент", "промпт", "mcp", "нейросет"],
+  life: ["привычк", "продуктивн", "фокус", "финанс", "переезд", "европ", "немецк", "испанск", "егэ", "сочинен"],
+};
+
+function renderSelectedDayPosts() {
+  const box = $("today-posts-list");
+  const hint = $("today-posts-hint");
+  const posts = feed.posts || [];
+  if (!posts.length) {
+    box.innerHTML = `<p class="muted">База постов пуста. Запусти F:\\life-tracker-vault\\sync.bat на ПК.</p>`;
+    return;
+  }
+
+  const readSet = new Set(state.readPostIds || []);
+  const unread = posts.filter((p) => !readSet.has(p.id));
+  const pool = unread.length >= 5 ? unread : posts;
+
+  const dayTasksText = getTasksForDate(selectedDate)
+    .map((t) => t.title)
+    .join(" ");
+  const draftInput = $("task-title")?.value || "";
+  const factText = $("day-fact")?.value || "";
+  const queryText = `${dayTasksText} ${draftInput} ${factText}`.toLowerCase();
+
+  const matchedTerms = new Set();
+  for (const [, syns] of Object.entries(TOPIC_SYNONYMS)) {
+    if (syns.some((s) => queryText.includes(s))) {
+      syns.forEach((s) => matchedTerms.add(s));
+    }
+  }
+  queryText
+    .split(/[^a-zа-яё0-9+#/_-]+/i)
+    .filter((w) => w.length >= 4)
+    .forEach((w) => matchedTerms.add(w));
+
+  let picks = [];
+  if (matchedTerms.size > 0) {
+    const scored = pool
+      .map((p) => {
+        const blob = `${p.title} ${p.summary} ${(p.tags || []).join(" ")}`.toLowerCase();
+        let hits = 0;
+        for (const term of matchedTerms) {
+          if (blob.includes(term)) hits++;
+        }
+        return { p, hits };
+      })
+      .filter((x) => x.hits > 0)
+      .sort((a, b) => b.hits - a.hits || (b.p.isNew ? 1 : 0) - (a.p.isNew ? 1 : 0) || b.p.score - a.p.score);
+    picks = scored.slice(0, 5).map((x) => x.p);
+  }
+
+  if (picks.length > 0) {
+    hint.textContent = `Подобрано из Savebot под план на ${selectedDate}:`;
+  } else {
+    const curW = state.meta.currentDevopsWeek;
+    hint.textContent = `Универсальный микс (Неделя ${curW} DevOps + карьера + ИИ/жизнь):`;
+    const used = new Set();
+    const take = (arr, n) => {
+      for (const item of arr) {
+        if (picks.length >= 5) break;
+        if (!used.has(item.id)) {
+          used.add(item.id);
+          picks.push(item);
+          if (--n <= 0) break;
+        }
+      }
+    };
+    take(pool.filter((p) => (p.weeks || []).includes(curW)), 2);
+    take(pool.filter((p) => p.category === "career"), 1);
+    take(pool.filter((p) => p.category === "ai"), 1);
+    take(pool.filter((p) => p.category === "life" || p.isNew), 1);
+    take(pool, 5 - picks.length);
+  }
+
+  const catLabels = { devops: "DevOps", career: "Карьера", ai: "ИИ", life: "Жизнь" };
+  box.innerHTML = picks
+    .map(
+      (p) => `<div class="log-card">
+        <strong style="font-size:0.86rem;display:block;">${p.isNew ? "✨ " : ""}${escapeHtml(p.title)}</strong>
+        <div class="row-between wrap" style="margin-top:6px;">
+          <div class="tags-row">
+            <span class="tag">${catLabels[p.category] || p.category}</span>
+            ${(p.tags || []).slice(0, 2).map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("")}
+          </div>
+          <div class="row-gap">
+            ${p.url ? `<a href="${escapeAttr(p.url)}" target="_blank" rel="noopener" style="font-size:0.8rem;">Открыть ↗</a>` : ""}
+            <button type="button" class="btn btn-sm btn-ghost" data-today-read="${p.id}">Изучил ✓</button>
+          </div>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  box.querySelectorAll("button[data-today-read]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = Number(btn.dataset.todayRead);
+      if (!state.readPostIds.includes(pid)) state.readPostIds.push(pid);
+      markDirty();
+      renderSelectedDayPosts();
+      renderSavebot();
+      toast("Пост отмечен изученным!");
+    });
+  });
+}
+
+function renderPlan60Overview() {
+  const box = $("plan60-list");
+  const today = localDateIso();
+  const dates = Object.keys(state.scheduledTasks || {}).sort();
+  const filtered = plan60Mode === "upcoming" ? dates.filter((d) => d >= today) : dates;
+
+  if (!filtered.length) {
+    box.innerHTML = `<div class="card"><p class="muted">Нет запланированных дней в выбранном диапазоне.</p></div>`;
+    return;
+  }
+
+  box.innerHTML = filtered
+    .map((iso) => {
+      const tasks = getTasksForDate(iso);
+      const done = tasks.filter((t) => t.done).length;
+      const mins = tasks.reduce((a, t) => a + calcMinutes(t.startTime, t.endTime), 0);
+      return `<div class="plan60-day ${iso === today ? "is-today" : ""}" data-jump-date="${iso}">
+        <div class="row-between wrap" style="margin-bottom:6px;">
+          <strong>${escapeHtml(formatHumanDate(iso))}</strong>
+          <div class="row-gap">
+            <span class="muted">${formatDuration(mins)}</span>
+            <span class="pill ${done === tasks.length ? "pill-ok" : "pill-muted"}">${done}/${tasks.length}</span>
+          </div>
+        </div>
+        <div class="stack-sm">
+          ${tasks
+            .map(
+              (t) => `<div class="muted" style="font-size:0.84rem;${t.done ? "text-decoration:line-through;" : ""}">
+                <code>${escapeHtml(t.startTime ? `${t.startTime}–${t.endTime || ""}` : "•")}</code>
+                ${escapeHtml(t.title)}
+              </div>`
+            )
+            .join("")}
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  box.querySelectorAll("[data-jump-date]").forEach((el) => {
+    el.addEventListener("click", () => {
+      selectedDate = el.dataset.jumpDate;
+      renderAll();
+      switchTab("dashboard");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  });
+}
+
+function renderDeadlines() {
+  const box = $("deadlines-list");
+  box.innerHTML = (state.deadlines || [])
+    .map(
+      (d) => `<label class="check-item ${d.done ? "done" : ""}">
+        <input type="checkbox" ${d.done ? "checked" : ""} data-dl="${escapeAttr(d.id)}" />
+        <div>
+          <div class="check-title">${escapeHtml(d.title)}</div>
+          <div class="check-meta">
+            ${escapeHtml(d.date)} ${d.critical && !d.done ? `<span class="pill pill-danger" style="margin-left:6px;">Важно</span>` : ""}
+          </div>
+        </div>
+      </label>`
+    )
+    .join("");
+
+  box.querySelectorAll("input[data-dl]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const dl = state.deadlines.find((x) => x.id === cb.dataset.dl);
+      if (dl) {
+        dl.done = cb.checked;
+        markDirty();
+        renderDeadlines();
+      }
+    });
+  });
+}
+
+function renderDevops() {
+  const sel = $("select-current-week");
+  sel.innerHTML = state.devopsWeeks
+    .map(
+      (w) =>
+        `<option value="${w.week}" ${w.week === state.meta.currentDevopsWeek ? "selected" : ""}>Неделя ${w.week}: ${escapeHtml(w.title)}</option>`
+    )
+    .join("");
+
+  const box = $("devops-weeks-list");
+  box.innerHTML = state.devopsWeeks
+    .map((w) => {
+      const done = w.topics.filter((t) => t.done).length;
+      const pct = w.topics.length ? Math.round((done / w.topics.length) * 100) : 0;
+      const isCur = w.week === state.meta.currentDevopsWeek;
+      return `<div class="week-card ${isCur ? "current" : ""}">
+        <div class="row-between wrap" style="margin-bottom:10px;">
+          <div>
+            <strong>Неделя ${w.week}: ${escapeHtml(w.title)}</strong>
+            ${isCur ? `<span class="pill pill-ok" style="margin-left:8px;">Текущая</span>` : ""}
+          </div>
+          <div class="row-gap">
+            <span class="muted">${done}/${w.topics.length} (${pct}%)</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-jump-week="${w.week}">Посты Savebot →</button>
+          </div>
+        </div>
+        <div class="progress-bar" style="margin-bottom:10px;"><div class="progress-fill" style="width:${pct}%"></div></div>
+        <div class="stack-sm">
+          ${w.topics
+            .map(
+              (t) => `<label class="check-item ${t.done ? "done" : ""}">
+                <input type="checkbox" ${t.done ? "checked" : ""} data-topic="${escapeAttr(t.id)}" />
+                <span class="check-title">${escapeHtml(t.text)}</span>
+              </label>`
+            )
+            .join("")}
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  box.querySelectorAll("input[data-topic]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      for (const w of state.devopsWeeks) {
+        const t = w.topics.find((x) => x.id === cb.dataset.topic);
+        if (t) {
+          t.done = cb.checked;
+          markDirty();
+          renderHeaderAndKpis();
+          renderDevops();
+          break;
+        }
+      }
+    });
+  });
+
+  box.querySelectorAll("button[data-jump-week]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.meta.currentDevopsWeek = Number(btn.dataset.jumpWeek);
+      currentFilter = "current-week";
+      $("savebot-filters").querySelectorAll(".chip").forEach((c) => {
+        c.classList.toggle("active", c.dataset.filter === "current-week");
+      });
+      markDirty();
+      renderAll();
+      switchTab("savebot");
+    });
+  });
+}
+
+function renderSavebot() {
+  const metaEl = $("savebot-meta");
+  const curW = state.meta.currentDevopsWeek;
+  metaEl.textContent = feed.syncedAt
+    ? `Выгружено ${feed.exportedCount} из ${feed.totalInSavebot} постов • обновлено ${feed.syncedAt.slice(0, 16).replace("T", " ")}`
+    : "Запусти F:\\life-tracker-vault\\sync.bat на ПК, чтобы обновить посты из Savebot";
+
+  const readSet = new Set(state.readPostIds || []);
+  let list = feed.posts || [];
+
+  if (currentFilter === "current-week") list = list.filter((p) => (p.weeks || []).includes(curW));
+  else if (currentFilter === "new") list = list.filter((p) => p.isNew);
+  else if (currentFilter === "devops") list = list.filter((p) => p.category === "devops");
+  else if (currentFilter === "career") list = list.filter((p) => p.category === "career");
+  else if (currentFilter === "ai") list = list.filter((p) => p.category === "ai");
+  else if (currentFilter === "life") list = list.filter((p) => p.category === "life");
+  else if (currentFilter === "unread") list = list.filter((p) => !readSet.has(p.id));
+
+  if (searchQuery.trim()) {
+    const q = searchQuery.trim().toLowerCase();
+    list = list.filter(
+      (p) =>
+        (p.title || "").toLowerCase().includes(q) ||
+        (p.summary || "").toLowerCase().includes(q) ||
+        (p.tags || []).some((t) => t.toLowerCase().includes(q))
+    );
+  }
+
+  const box = $("savebot-list");
+  if (!list.length) {
+    box.innerHTML = `<div class="card"><p class="muted">По этому фильтру постов не найдено. Попробуй «DevOps» или «Все».</p></div>`;
+    return;
+  }
+
+  box.innerHTML = list
+    .slice(0, 80)
+    .map((p) => {
+      const isRead = readSet.has(p.id);
+      return `<article class="post-card ${isRead ? "read" : ""}">
+        <div>
+          <div class="post-title">${p.isNew ? "✨ " : ""}${escapeHtml(p.title)}</div>
+          <p class="post-summary" style="margin:6px 0 8px;">${escapeHtml(p.summary)}</p>
+          <div class="tags-row">
+            ${p.isNew ? `<span class="tag" style="color:#6ee7b7;border-color:rgba(16,185,129,.4);">Новое</span>` : ""}
+            ${(p.weeks || []).map((w) => `<span class="tag">Нед ${w}</span>`).join("")}
+            ${(p.tags || []).slice(0, 4).map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("")}
+          </div>
+        </div>
+        <div class="row-between">
+          ${p.url ? `<a href="${escapeAttr(p.url)}" target="_blank" rel="noopener">Открыть ссылку ↗</a>` : `<span class="muted">Savebot #${p.id}</span>`}
+          <button type="button" class="btn btn-sm ${isRead ? "btn-ghost" : "btn-primary"}" data-read-post="${p.id}">
+            ${isRead ? "Изучено ✓" : "Отметить изученным"}
+          </button>
+        </div>
+      </article>`;
+    })
+    .join("");
+
+  box.querySelectorAll("button[data-read-post]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = Number(btn.dataset.readPost);
+      if (state.readPostIds.includes(pid)) {
+        state.readPostIds = state.readPostIds.filter((x) => x !== pid);
+      } else {
+        state.readPostIds.push(pid);
+      }
+      markDirty();
+      renderSavebot();
+      renderSelectedDayPosts();
+    });
+  });
+}
+
+function renderAiReviews() {
+  const latestBox = $("ai-latest");
+  const histBox = $("ai-history");
+  const r = reviews?.latest;
+
+  if (!r) {
+    latestBox.innerHTML = `<div class="card"><p class="muted">ИИ-обзор ещё не сгенерирован. Запусти <code>F:\\life-tracker-vault\\sync.bat</code> или кнопку выше.</p></div>`;
+    histBox.innerHTML = "";
+    return;
+  }
+
+  latestBox.innerHTML = `<div class="ai-box">
+    <div class="row-between wrap">
+      <h2 style="margin:0;">${escapeHtml(r.headline || "Обзор недели")}</h2>
+      <span class="pill pill-ok">${escapeHtml(r.provider || "ai")} • ${(r.generatedAt || "").slice(0, 10)}</span>
+    </div>
+    <p style="margin:10px 0 12px;">${escapeHtml(r.summary || "")}</p>
+
+    <h3>Фокус на ближайшие 7 дней</h3>
+    <ul class="ai-list">
+      ${(r.focusNext7Days || []).map((x) => `<li>${escapeHtml(x)}</li>`).join("")}
+    </ul>
+
+    <div class="two-col" style="margin-top:14px;">
+      <div class="log-card">
+        <strong>🎯 Совет по собесам</strong>
+        <p style="margin:6px 0 0;">${escapeHtml(r.interviewTip || "")}</p>
+      </div>
+      <div class="log-card">
+        <strong>⚠️ Главный риск недели</strong>
+        <p style="margin:6px 0 0;">${escapeHtml(r.riskAlert || "")}</p>
+      </div>
+    </div>
+
+    ${
+      (r.recommendedPosts || []).length
+        ? `<div style="margin-top:16px;">
+            <h3>📚 ИИ рекомендует изучить из Savebot на этой неделе</h3>
+            <div class="stack-sm" style="margin-top:8px;">
+              ${r.recommendedPosts
+                .map(
+                  (p) => `<div class="log-card">
+                    <div class="row-between wrap">
+                      <strong>${escapeHtml(p.title)}</strong>
+                      ${p.url ? `<a href="${escapeAttr(p.url)}" target="_blank" rel="noopener">Открыть ↗</a>` : ""}
+                    </div>
+                    <div class="muted" style="margin-top:4px;">${escapeHtml(p.why || "")}</div>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </div>`
+        : ""
+    }
+  </div>`;
+
+  const past = (reviews.history || []).slice(1);
+  histBox.innerHTML = past.length
+    ? `<h3>Прошлые обзоры</h3>` +
+      past
+        .map(
+          (h) => `<div class="card">
+            <div class="row-between"><strong>${escapeHtml(h.headline)}</strong><span class="muted">${(h.generatedAt || "").slice(0, 10)}</span></div>
+            <p class="muted" style="margin-top:6px;">${escapeHtml(h.summary)}</p>
+          </div>`
+        )
+        .join("")
+    : "";
+}
+
+function renderInterviews() {
+  const box = $("interviews-list");
+  const list = [...(state.interviews || [])].reverse();
+  if (!list.length) {
+    box.innerHTML = `<div class="card"><p class="muted">Воронка пока пуста. Первые тестовые отклики стоят в твоём плане на конец января!</p></div>`;
+    return;
+  }
+  box.innerHTML = list
+    .map(
+      (iv) => `<div class="card">
+        <div class="row-between wrap">
+          <div>
+            <strong>${escapeHtml(iv.company)}</strong>
+            ${iv.salary ? `<span class="muted" style="margin-left:8px;">${escapeHtml(iv.salary)}</span>` : ""}
+            <span class="muted" style="margin-left:8px;">(${escapeHtml(iv.date)})</span>
+          </div>
+          <div class="row-gap">
+            <select data-iv-stage="${escapeAttr(iv.id)}" style="width:auto;padding:4px 8px;font-size:0.82rem;">
+              ${["HR", "Техсобес", "Финал", "Оффер", "Отказ"]
+                .map((s) => `<option value="${s}" ${iv.stage === s ? "selected" : ""}>${s}</option>`)
+                .join("")}
+            </select>
+            <button type="button" class="btn btn-sm btn-ghost" data-iv-del="${escapeAttr(iv.id)}">✕</button>
+          </div>
+        </div>
+        ${iv.notes ? `<p class="muted" style="margin-top:8px;">📝 ${escapeHtml(iv.notes)}</p>` : ""}
+      </div>`
+    )
+    .join("");
+
+  box.querySelectorAll("select[data-iv-stage]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const iv = state.interviews.find((x) => x.id === sel.dataset.ivStage);
+      if (iv) {
+        iv.stage = sel.value;
+        markDirty();
+        renderHeaderAndKpis();
+      }
+    });
+  });
+
+  box.querySelectorAll("button[data-iv-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.interviews = state.interviews.filter((x) => x.id !== btn.dataset.ivDel);
+      markDirty();
+      renderHeaderAndKpis();
+      renderInterviews();
+    });
+  });
+}
+
+function renderSettings() {
+  const cfg = getAuthCfg();
+  $("gh-owner").value = cfg.owner || "Rimelaa";
+  $("gh-repo").value = cfg.repo || "life-tracker-vault";
+  $("gh-branch").value = cfg.branch || "main";
+  $("gh-token").value = cfg.token || "";
+  $("gh-autosave").checked = cfg.autoSave !== false;
+
+  $("cfg-saved-eur").value = state.meta.savedEur || 0;
+  $("cfg-target-eur").value = state.meta.targetSavedEur || 9000;
+  $("cfg-language").value = state.meta.selectedLanguage || "Выберу в январе (DE / ES)";
+}
+
+/* ---------- UI EVENTS ---------- */
+
+function switchTab(name) {
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
+}
+
+function unlockApp() {
+  $("auth-screen").style.display = "none";
+  $("app-main").style.display = "block";
+  renderAll();
+}
+
+function lockApp() {
+  if (!confirm("Выйти и очистить токен и кэш данных с этого устройства?")) return;
+  localStorage.removeItem(LS_AUTH);
+  localStorage.removeItem(LS_CACHE);
+  state = null;
+  stateSha = null;
+  $("app-main").style.display = "none";
+  $("auth-screen").style.display = "flex";
+  $("login-token").value = "";
+}
+
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+});
+
+$("btn-login-vault").addEventListener("click", async () => {
+  const owner = $("login-owner").value.trim();
+  const repo = $("login-repo").value.trim();
+  const token = $("login-token").value.trim();
+  const errEl = $("login-error");
+  errEl.style.display = "none";
+
+  if (!owner || !repo || !token) {
+    errEl.textContent = "Заполни Owner, название приватного репозитория и Personal Access Token.";
+    errEl.style.display = "block";
+    return;
+  }
+
+  const btn = $("btn-login-vault");
+  btn.disabled = true;
+  btn.textContent = "Проверка доступа…";
+  try {
+    const cfg = { owner, repo, branch: "main", token, autoSave: true };
+    await loadFromGithubVault(cfg);
+    setAuthCfg(cfg);
+    unlockApp();
+    toast("🔓 Доступ к приватному хранилищу открыт!");
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.style.display = "block";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🔓 Войти и загрузить мои данные";
+  }
+});
+
+$("btn-login-local").addEventListener("click", async () => {
+  const errEl = $("login-error");
+  errEl.style.display = "none";
+  try {
+    await loadFromLocalDevServer();
+    unlockApp();
+    toast("💻 Открыто локальное хранилище F:\\life-tracker-vault");
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.style.display = "block";
+  }
+});
+
+$("btn-lock-app").addEventListener("click", lockApp);
+$("btn-open-settings").addEventListener("click", () => switchTab("settings"));
+$("btn-sync-gh").addEventListener("click", () => saveStateNow(false));
+$("btn-trigger-ai").addEventListener("click", triggerAiWorkflow);
+
+$("btn-prev-day").addEventListener("click", () => {
+  selectedDate = addDaysIso(selectedDate, -1);
+  renderAll();
+});
+$("btn-next-day").addEventListener("click", () => {
+  selectedDate = addDaysIso(selectedDate, 1);
+  renderAll();
+});
+$("btn-go-today").addEventListener("click", () => {
+  selectedDate = localDateIso();
+  renderAll();
+});
+$("selected-date-picker").addEventListener("change", (e) => {
+  if (e.target.value) {
+    selectedDate = e.target.value;
+    renderAll();
+  }
+});
+
+$("btn-carry-unfinished").addEventListener("click", () => {
+  const list = state.scheduledTasks[selectedDate] || [];
+  const unfinished = list.filter((t) => !t.done);
+  if (!unfinished.length) return toast("На этот день нет невыполненных задач!");
+  const remaining = list.filter((t) => t.done);
+  setTasksForDate(selectedDate, remaining);
+  const nextIso = addDaysIso(selectedDate, 1);
+  const nextList = state.scheduledTasks[nextIso] || [];
+  nextList.push(...unfinished);
+  setTasksForDate(nextIso, nextList);
+  markDirty();
+  selectedDate = nextIso;
+  renderAll();
+  toast(`Перенесено задач на ${nextIso}: ${unfinished.length}`);
+});
+
+$("form-add-task").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const title = $("task-title").value.trim();
+  if (!title) return toast("Введи название задачи");
+  const startTime = $("task-start").value.trim();
+  const endTime = $("task-end").value.trim();
+  const category = $("task-cat").value;
+
+  const list = state.scheduledTasks[selectedDate] || [];
+  list.push({
+    id: "t-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+    startTime,
+    endTime,
+    title,
+    category,
+    done: false,
+  });
+  setTasksForDate(selectedDate, list);
+  $("task-title").value = "";
+  markDirty();
+  renderAll();
+  toast(`Добавлено в план на ${selectedDate}`);
+});
+
+$("task-title").addEventListener("input", () => renderSelectedDayPosts());
+$("day-fact").addEventListener("input", () => renderSelectedDayPosts());
+
+$("btn-save-day").addEventListener("click", () => {
+  const entry = {
+    date: selectedDate,
+    habits: {
+      devops: $("h-devops").checked,
+      jobs: $("h-jobs").checked,
+      ege: $("h-ege").checked,
+    },
+    fact: $("day-fact").value.trim(),
+  };
+  state.dailyLogs = state.dailyLogs || [];
+  const idx = state.dailyLogs.findIndex((l) => l.date === selectedDate);
+  if (idx >= 0) state.dailyLogs[idx] = entry;
+  else state.dailyLogs.push(entry);
+  markDirty();
+  renderHeaderAndKpis();
+  renderSelectedDayHabitsAndLogs();
+  toast(`Итог за ${selectedDate} записан!`);
+});
+
+$("btn-filter-60-upcoming").addEventListener("click", () => {
+  plan60Mode = "upcoming";
+  $("btn-filter-60-upcoming").classList.add("active");
+  $("btn-filter-60-all").classList.remove("active");
+  renderPlan60Overview();
+});
+$("btn-filter-60-all").addEventListener("click", () => {
+  plan60Mode = "all";
+  $("btn-filter-60-all").classList.add("active");
+  $("btn-filter-60-upcoming").classList.remove("active");
+  renderPlan60Overview();
+});
+
+$("select-current-week").addEventListener("change", (e) => {
+  state.meta.currentDevopsWeek = Number(e.target.value);
+  markDirty();
+  renderAll();
+});
+
+$("savebot-filters").querySelectorAll(".chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    $("savebot-filters").querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+    chip.classList.add("active");
+    currentFilter = chip.dataset.filter;
+    renderSavebot();
+  });
+});
+
+$("savebot-search").addEventListener("input", (e) => {
+  searchQuery = e.target.value;
+  renderSavebot();
+});
+
+$("btn-add-interview").addEventListener("click", () => {
+  const company = $("iv-company").value.trim();
+  if (!company) return toast("Укажи название компании");
+  state.interviews = state.interviews || [];
+  state.interviews.push({
+    id: "iv-" + Date.now(),
+    date: localDateIso(),
+    company,
+    salary: $("iv-salary").value.trim(),
+    stage: $("iv-stage").value,
+    notes: $("iv-notes").value.trim(),
+  });
+  $("iv-company").value = "";
+  $("iv-salary").value = "";
+  $("iv-notes").value = "";
+  markDirty();
+  renderHeaderAndKpis();
+  renderInterviews();
+  toast("Добавлено в воронку");
+});
+
+$("btn-save-gh-cfg").addEventListener("click", async () => {
+  const cfg = {
+    owner: $("gh-owner").value.trim(),
+    repo: $("gh-repo").value.trim(),
+    branch: $("gh-branch").value.trim() || "main",
+    token: $("gh-token").value.trim(),
+    autoSave: $("gh-autosave").checked,
+  };
+  setAuthCfg(cfg);
+  if (cfg.owner && cfg.repo && cfg.token) {
+    try {
+      await loadFromGithubVault(cfg);
+      renderAll();
+      toast("Подключено к приватному Vault!");
+    } catch (e) {
+      toast("Ошибка подключения: " + e.message);
+    }
+  } else {
+    updateSyncPill();
+    toast("Настройки сохранены");
+  }
+});
+
+$("btn-reload-vault").addEventListener("click", async () => {
+  try {
+    if (authMode === "local") await loadFromLocalDevServer();
+    else await loadFromGithubVault(getAuthCfg());
+    dirty = false;
+    renderAll();
+    toast("Свежие данные загружены!");
+  } catch (e) {
+    toast("Ошибка обновления: " + e.message);
+  }
+});
+
+$("btn-save-meta").addEventListener("click", () => {
+  state.meta.savedEur = Number($("cfg-saved-eur").value || 0);
+  state.meta.targetSavedEur = Number($("cfg-target-eur").value || 9000);
+  state.meta.selectedLanguage = $("cfg-language").value;
+  markDirty();
+  renderHeaderAndKpis();
+  toast("Цели обновлены");
+});
+
+$("btn-export-json").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `life-tracker-vault-${localDateIso()}.json`;
+  a.click();
+});
+
+$("input-import-json").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    state = normalizeState(JSON.parse(await file.text()));
+    markDirty();
+    renderAll();
+    toast("JSON импортирован");
+  } catch {
+    toast("Ошибка чтения JSON");
+  }
+});
+
+window.addEventListener("beforeunload", (e) => {
+  if (dirty) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+
+/* ---------- BOOTSTRAP ---------- */
+
+(async function init() {
+  if (isLocalhost()) {
+    $("btn-login-local").style.display = "block";
+  }
+
+  const cfg = getAuthCfg();
+  if (cfg.owner && cfg.repo && cfg.token) {
+    $("login-owner").value = cfg.owner;
+    $("login-repo").value = cfg.repo;
+    $("login-token").value = cfg.token;
+    try {
+      await loadFromGithubVault(cfg);
+      unlockApp();
+      return;
+    } catch (e) {
+      const errEl = $("login-error");
+      errEl.textContent = "Не удалось автоматически войти: " + e.message;
+      errEl.style.display = "block";
+    }
+  } else if (isLocalhost()) {
+    try {
+      await loadFromLocalDevServer();
+      unlockApp();
+      return;
+    } catch {}
+  }
+})();

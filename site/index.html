@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Life & DevOps AI Tracker 🔒</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- AUTH LOCK SCREEN (показан всем без токена: 0 личных данных в коде страницы) -->
+  <div id="auth-screen" class="auth-wrap">
+    <div class="card auth-card">
+      <div class="brand" style="margin-bottom:14px;">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>Приватный ИИ-Трекер 🔒</h1>
+          <p class="subtitle">Доступ только владельцу (данные хранятся в закрытом репозитории)</p>
+        </div>
+      </div>
+
+      <label class="field">
+        <span>GitHub Owner</span>
+        <input type="text" id="login-owner" value="Rimelaa" autocomplete="username" />
+      </label>
+      <label class="field">
+        <span>Приватный репозиторий хранилища (Vault)</span>
+        <input type="text" id="login-repo" value="life-tracker-vault" />
+      </label>
+      <label class="field">
+        <span>GitHub Personal Access Token</span>
+        <input type="password" id="login-token" placeholder="github_pat_..." autocomplete="current-password" />
+      </label>
+
+      <div id="login-error" class="error-box" style="display:none;"></div>
+
+      <div class="stack-sm" style="margin-top:12px;">
+        <button id="btn-login-vault" class="btn btn-primary" style="width:100%;padding:10px;">
+          🔓 Войти и загрузить мои данные
+        </button>
+        <button id="btn-login-local" class="btn btn-ghost" style="width:100%;display:none;">
+          💻 Открыть локальное хранилище ПК (localhost)
+        </button>
+      </div>
+
+      <details class="hint-details">
+        <summary>Где взять токен за 30 секунд (один раз для ПК и телефона)?</summary>
+        <ol>
+          <li>Открой <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub → Fine-grained tokens → Generate new token</a>.</li>
+          <li>В блоке <strong>Repository access</strong> выбери <em>Only select repositories</em> → укажи <code>life-tracker-vault</code>.</li>
+          <li>В <strong>Repository permissions</strong> включи: <code>Contents: Read and write</code> и <code>Actions: Read and write</code>.</li>
+          <li>Скопируй токен и вставь сюда на ПК и на телефоне — он сохранится только в памяти твоего браузера.</li>
+        </ol>
+      </details>
+    </div>
+  </div>
+
+  <!-- MAIN APP (рендерится только после успешной авторизации) -->
+  <div id="app-main" class="app-shell" style="display:none;">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>DevOps & Europe Tracker</h1>
+          <p class="subtitle">Цель: 1 сентября 2027 • <span id="days-left-badge">— дней</span></p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="sync-status" class="pill pill-muted">Проверка…</span>
+        <button id="btn-sync-gh" class="btn btn-primary" title="Сохранить изменения в приватный Vault">
+          Сохранить
+        </button>
+        <button id="btn-lock-app" class="btn btn-ghost" title="Выйти и стереть данные с этого устройства">🔒</button>
+        <button id="btn-open-settings" class="btn btn-ghost" title="Настройки">⚙️</button>
+      </div>
+    </header>
+
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-tab="dashboard">План по дням</button>
+      <button class="tab" data-tab="plan60">План 60 дней</button>
+      <button class="tab" data-tab="devops">DevOps (8 нед)</button>
+      <button class="tab" data-tab="savebot">Savebot <span id="badge-savebot" class="mini-badge">0</span></button>
+      <button class="tab" data-tab="ai">ИИ-обзор</button>
+      <button class="tab" data-tab="interviews">Собесы <span id="badge-interviews" class="mini-badge">0</span></button>
+      <button class="tab" data-tab="settings">Настройки</button>
+    </nav>
+
+    <main class="content">
+      <!-- TAB 1: DAILY PLANNER & DASHBOARD -->
+      <section id="tab-dashboard" class="panel active">
+        <div class="kpi-grid">
+          <div class="card kpi">
+            <div class="kpi-label">База DevOps</div>
+            <div class="kpi-value" id="kpi-devops">0%</div>
+            <div class="progress-bar"><div id="kpi-devops-bar" class="progress-fill"></div></div>
+            <div class="kpi-sub" id="kpi-devops-sub">Неделя 1</div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Календарь 60 дней</div>
+            <div class="kpi-value" id="kpi-sched">0/0</div>
+            <div class="progress-bar"><div id="kpi-sched-bar" class="progress-fill accent-cyan"></div></div>
+            <div class="kpi-sub" id="kpi-sched-sub">Задач выполнено</div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Подушка на Европу</div>
+            <div class="kpi-value" id="kpi-eur">€0</div>
+            <div class="progress-bar"><div id="kpi-eur-bar" class="progress-fill"></div></div>
+            <div class="kpi-sub" id="kpi-eur-sub">Цель €9 000</div>
+          </div>
+          <div class="card kpi">
+            <div class="kpi-label">Серия и собесы</div>
+            <div class="kpi-value" id="kpi-streak">0 дн</div>
+            <div class="kpi-sub" id="kpi-interviews-sub">Собесов: 0 • Офферов: 0</div>
+          </div>
+        </div>
+
+        <!-- DATE NAVIGATOR STRIP -->
+        <div class="card date-nav-card">
+          <div class="row-between wrap" style="margin-bottom:10px;">
+            <div class="row-gap wrap">
+              <button id="btn-prev-day" class="btn btn-sm" title="Предыдущий день">← День</button>
+              <input type="date" id="selected-date-picker" class="date-picker-input" />
+              <button id="btn-next-day" class="btn btn-sm" title="Следующий день">День →</button>
+              <button id="btn-go-today" class="btn btn-sm btn-ghost">Сегодня</button>
+            </div>
+            <div class="row-gap">
+              <span id="day-duration-badge" class="pill pill-muted">⏱ 0 мин</span>
+              <button id="btn-carry-unfinished" class="btn btn-sm btn-ghost" title="Перенести невыполненные задачи этого дня на следующий день">
+                Невыполненные → на завтра
+              </button>
+            </div>
+          </div>
+          <div id="week-strip" class="week-strip"></div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head wrap">
+              <div>
+                <h2 id="selected-day-heading">План на день</h2>
+                <p class="muted" id="selected-day-subtitle">Будни: фокус до 17:00 (2–2.5 ч) • Вс: табу на зубрёжку</p>
+              </div>
+            </div>
+
+            <!-- SCHEDULED TIME-SLOTTED TASKS LIST -->
+            <div id="day-schedule-list" class="stack-sm" style="margin-bottom:14px;"></div>
+
+            <!-- ADD NEW TIME-SLOTTED TASK FORM -->
+            <form id="form-add-task" class="add-task-box">
+              <div class="add-task-times">
+                <label class="mini-field">
+                  <span>С</span>
+                  <input type="time" id="task-start" value="11:00" />
+                </label>
+                <label class="mini-field">
+                  <span>До</span>
+                  <input type="time" id="task-end" value="12:15" />
+                </label>
+                <label class="mini-field" style="flex:1;min-width:130px;">
+                  <span>Категория</span>
+                  <select id="task-cat">
+                    <option value="devops">DevOps</option>
+                    <option value="ege">ЕГЭ / Сочинение</option>
+                    <option value="career">Карьера / Собесы</option>
+                    <option value="life">Жизнь / Язык / Отдых</option>
+                  </select>
+                </label>
+              </div>
+              <div class="add-task-main">
+                <input type="text" id="task-title" placeholder="Добавить задачу на этот день (или любую будущую дату)…" />
+                <button type="submit" class="btn btn-primary">+ В план</button>
+              </div>
+            </form>
+
+            <div class="divider"></div>
+
+            <!-- HABITS & +1 FACT FOR SELECTED DAY -->
+            <h3>Трекер привычек и итог за <span id="habit-date-label">этот день</span></h3>
+            <div class="habits-row">
+              <label class="chip-check"><input type="checkbox" id="h-devops" /><span>DevOps (фокус-слот)</span></label>
+              <label class="chip-check"><input type="checkbox" id="h-jobs" /><span>Карьера / отклики</span></label>
+              <label class="chip-check"><input type="checkbox" id="h-ege" /><span>ЕГЭ / Сочинение / Язык</span></label>
+            </div>
+            <label class="field">
+              <span>+1 факт дня / заметка (что понял или сделал)</span>
+              <input type="text" id="day-fact" placeholder="Например: поднял свой systemd-сервис и разобрался с lsof +L1" />
+            </label>
+            <div class="row-end">
+              <button id="btn-save-day" class="btn btn-primary btn-sm">Сохранить итог дня</button>
+            </div>
+
+            <div class="divider"></div>
+            <h3>Последние записи дневника</h3>
+            <div id="recent-logs" class="stack-sm"></div>
+          </div>
+
+          <div class="stack-md">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-head wrap">
+                <div>
+                  <h2>📚 Посты Savebot под этот день</h2>
+                  <p class="muted" id="today-posts-hint">Автоматически подбираются под задачи выбранного дня</p>
+                </div>
+              </div>
+              <div id="today-posts-list" class="stack-sm"></div>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-head">
+                <h2>Жёсткие дедлайны до 1 сентября</h2>
+              </div>
+              <div id="deadlines-list" class="stack-sm"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: 60-DAY OVERVIEW -->
+      <section id="tab-plan60" class="panel">
+        <div class="card row-between wrap">
+          <div>
+            <h2>Полное расписание по дням (60-дневный анти-выгорательный план + твои будущие дела)</h2>
+            <p class="muted">Кликни на любой день, чтобы открыть его, поменять время или добавить свои задачи.</p>
+          </div>
+          <div class="row-gap">
+            <button id="btn-filter-60-upcoming" class="chip active">Предстоящие и сегодня</button>
+            <button id="btn-filter-60-all" class="chip">Все дни</button>
+          </div>
+        </div>
+        <div id="plan60-list" class="stack-sm"></div>
+      </section>
+
+      <!-- TAB 3: DEVOPS -->
+      <section id="tab-devops" class="panel">
+        <div class="card row-between wrap">
+          <div>
+            <h2>8-недельный роадмап базы DevOps</h2>
+            <p class="muted">Выбери текущую неделю — под неё подстроятся ИИ-обзор и посты из Savebot.</p>
+          </div>
+          <label class="inline-select">
+            <span>Текущая неделя:</span>
+            <select id="select-current-week"></select>
+          </label>
+        </div>
+        <div id="devops-weeks-list" class="stack-md"></div>
+      </section>
+
+      <!-- TAB 4: SAVEBOT -->
+      <section id="tab-savebot" class="panel">
+        <div class="card">
+          <div class="card-head wrap">
+            <div>
+              <h2>Рекомендации из твоей базы Savebot</h2>
+              <p class="muted" id="savebot-meta">Загрузка базы…</p>
+            </div>
+            <input type="search" id="savebot-search" class="search-input" placeholder="Поиск по постам и тегам…" />
+          </div>
+          <div class="filter-bar" id="savebot-filters">
+            <button class="chip active" data-filter="current-week">Под текущую неделю</button>
+            <button class="chip" data-filter="new">✨ Новые</button>
+            <button class="chip" data-filter="devops">DevOps</button>
+            <button class="chip" data-filter="career">Карьера и собесы</button>
+            <button class="chip" data-filter="ai">ИИ</button>
+            <button class="chip" data-filter="life">Жизнь и учёба</button>
+            <button class="chip" data-filter="unread">Непрочитанные</button>
+            <button class="chip" data-filter="all">Все</button>
+          </div>
+        </div>
+        <div id="savebot-list" class="posts-grid"></div>
+      </section>
+
+      <!-- TAB 5: AI REVIEW -->
+      <section id="tab-ai" class="panel">
+        <div class="card row-between wrap">
+          <div>
+            <h2>ИИ-обзор недели и рекомендации</h2>
+            <p class="muted" id="ai-meta">Генерируется локально через agy (F:\life-tracker-vault\sync.bat) или в приватном GitHub Actions.</p>
+          </div>
+          <button id="btn-trigger-ai" class="btn btn-primary">Запустить ИИ-обзор (GitHub Actions)</button>
+        </div>
+        <div id="ai-latest" class="stack-md"></div>
+        <div id="ai-history" class="stack-sm"></div>
+      </section>
+
+      <!-- TAB 6: INTERVIEWS -->
+      <section id="tab-interviews" class="panel">
+        <div class="card">
+          <h2>Добавить собеседование / отклик</h2>
+          <div class="form-grid">
+            <input type="text" id="iv-company" placeholder="Компания" />
+            <input type="text" id="iv-salary" placeholder="ЗП / вилка (напр. 220к)" />
+            <select id="iv-stage">
+              <option value="HR">HR-скрининг</option>
+              <option value="Техсобес">Техсобес</option>
+              <option value="Финал">Финал</option>
+              <option value="Оффер">Оффер 🎉</option>
+              <option value="Отказ">Отказ</option>
+            </select>
+          </div>
+          <textarea id="iv-notes" rows="2" placeholder="3 вопроса, на которых запнулся (чтобы разобрать вечером)"></textarea>
+          <div class="row-end">
+            <button id="btn-add-interview" class="btn btn-primary">Добавить в воронку</button>
+          </div>
+        </div>
+        <div id="interviews-list" class="stack-sm"></div>
+      </section>
+
+      <!-- TAB 7: SETTINGS -->
+      <section id="tab-settings" class="panel">
+        <div class="two-col">
+          <div class="card">
+            <h2>Приватное хранилище (GitHub Vault)</h2>
+            <p class="muted">Все личные данные читаются и сохраняются напрямую в закрытый репозиторий <code>life-tracker-vault</code>. На самом сайте публичных файлов с данными нет.</p>
+            <label class="field" style="margin-top:10px;">
+              <span>GitHub Username (owner)</span>
+              <input type="text" id="gh-owner" placeholder="Rimelaa" />
+            </label>
+            <label class="field">
+              <span>Приватный репозиторий (Vault)</span>
+              <input type="text" id="gh-repo" placeholder="life-tracker-vault" />
+            </label>
+            <label class="field">
+              <span>Ветка</span>
+              <input type="text" id="gh-branch" value="main" />
+            </label>
+            <label class="field">
+              <span>GitHub Personal Access Token</span>
+              <input type="password" id="gh-token" placeholder="github_pat_..." />
+            </label>
+            <label class="chip-check" style="margin:6px 0 10px;">
+              <input type="checkbox" id="gh-autosave" checked />
+              <span>Автосохранение в GitHub через 3 сек после изменений</span>
+            </label>
+            <div class="row-between wrap">
+              <button id="btn-reload-vault" class="btn btn-ghost">↻ Подтянуть свежие данные из GitHub</button>
+              <button id="btn-save-gh-cfg" class="btn btn-primary">Сохранить подключение</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Параметры целей и бэкап</h2>
+            <label class="field">
+              <span>Накоплено на подушку (€)</span>
+              <input type="number" id="cfg-saved-eur" min="0" step="50" />
+            </label>
+            <label class="field">
+              <span>Целевая подушка (€)</span>
+              <input type="number" id="cfg-target-eur" min="1000" step="500" />
+            </label>
+            <label class="field">
+              <span>Выбранный язык Европы</span>
+              <select id="cfg-language">
+                <option value="Выберу в январе (DE / ES)">Выберу в январе (DE / ES)</option>
+                <option value="Немецкий (Австрия / Германия)">Немецкий (Австрия / Германия)</option>
+                <option value="Испанский (Испания)">Испанский (Испания)</option>
+                <option value="Словацкий (Словакия)">Словацкий (Словакия)</option>
+              </select>
+            </label>
+            <div class="row-between wrap" style="margin-top:12px;">
+              <button id="btn-save-meta" class="btn btn-primary">Обновить цели</button>
+              <div class="row-gap">
+                <button id="btn-export-json" class="btn btn-ghost">Скачать бэкап JSON</button>
+                <label class="btn btn-ghost" style="cursor:pointer;">
+                  Импорт JSON <input type="file" id="input-import-json" accept=".json" hidden />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>
