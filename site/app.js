@@ -563,6 +563,11 @@ function renderSelectedDaySchedule() {
           ? `с ${t.startTime}`
           : "В любое время";
       const catClass = `cat-${t.category || "devops"}`;
+      const resHtml = t.resource
+        ? t.url
+          ? `<a href="${escapeAttr(t.url)}" target="_blank" rel="noopener" class="tag" style="text-decoration:none;">🎓 ${escapeHtml(t.resource)} ↗</a>`
+          : `<span class="tag">🎓 ${escapeHtml(t.resource)}</span>`
+        : "";
       return `<div class="task-row ${t.done ? "done" : ""}">
         <label class="task-left">
           <input type="checkbox" ${t.done ? "checked" : ""} data-toggle-task="${escapeAttr(t.id)}" />
@@ -570,6 +575,7 @@ function renderSelectedDaySchedule() {
             <div class="task-badges">
               <span class="time-badge">${escapeHtml(timeLabel)}</span>
               <span class="cat-badge ${catClass}">${escapeHtml(CAT_LABELS[t.category] || "Дело")}</span>
+              ${resHtml}
             </div>
             <div class="task-text">${escapeHtml(t.title)}</div>
           </div>
@@ -878,6 +884,25 @@ function renderDeadlines() {
 }
 
 function renderDevops() {
+  const cBox = $("courses-stack-list");
+  if (cBox) {
+    const stack = state.coursesStack || [];
+    cBox.innerHTML = stack.length
+      ? stack
+          .map(
+            (c) => `<div class="log-card">
+              <div class="row-between wrap">
+                <strong>${escapeHtml(c.weeks)}</strong>
+                ${c.url ? `<a href="${escapeAttr(c.url)}" target="_blank" rel="noopener" style="font-size:0.82rem;">Открыть ресурс ↗</a>` : ""}
+              </div>
+              <div style="margin-top:4px;font-size:0.86rem;">📹 <strong>Курс:</strong> ${escapeHtml(c.primary)}</div>
+              <div class="muted" style="margin-top:2px;font-size:0.83rem;">🛠 <strong>Практика:</strong> ${escapeHtml(c.practice)}</div>
+            </div>`
+          )
+          .join("")
+      : `<p class="muted">Список курсов загружается из Vault.</p>`;
+  }
+
   const sel = $("select-current-week");
   sel.innerHTML = state.devopsWeeks
     .map(
