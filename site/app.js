@@ -16,6 +16,8 @@ let selectedDate = localDateIso(new Date());
 let currentFilter = "current-week";
 let searchQuery = "";
 let plan60Mode = "upcoming"; // "upcoming" | "all"
+let phoneOnlyFilter = false; // По умолчанию false: при открытии сайта всегда показаны ВСЕ задачи
+let taskPhoneManual = false;
 let dirty = false;
 let savingInFlight = false;
 let autoSaveTimer = null;
@@ -420,6 +422,21 @@ const CAT_LABELS = {
   life: "Жизнь / Отдых",
 };
 
+function isPhoneFriendlyTask(task) {
+  if (!task) return false;
+  if (typeof task.phoneFriendly === "boolean") return task.phoneFriendly;
+  const title = String(task.title || "");
+  if (/^\s*(практика|лаба|тренажёр)\b/i.test(title)) return false;
+  if (
+    /поднять ubuntu|wsl2|\bvm\b|minikube|k3s|killercoda|sadservers|переписать dockerfile|docker-compose|добавить в пайплайн|довести пайплайн|helm-чарт|terraform apply|ansible-роль|kube-prometheus|скрипт парсинга|распаковать/i.test(
+      title
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /* ---------- RENDERING ---------- */
 
 function calcStreak() {
@@ -542,6 +559,15 @@ function renderSelectedDaySchedule() {
   }
 
   const tasks = getTasksForDate(selectedDate);
+  const phoneTasksCount = tasks.filter((t) => isPhoneFriendlyTask(t)).length;
+  const toggleBtn = $("btn-toggle-phone-only");
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("active", phoneOnlyFilter);
+    toggleBtn.textContent = phoneOnlyFilter
+      ? `📱 Только с телефона: Вкл (${phoneTasksCount}/${tasks.length})`
+      : `📱 Только с телефона: Выкл (все ${tasks.length})`;
+  }
+
   const totalMins = tasks.reduce((acc, t) => acc + calcMinutes(t.startTime, t.endTime), 0);
   const durBadge = $("day-duration-badge");
   const isOverloaded = (dow >= 1 && dow <= 5 && totalMins > 240) || ((dow === 0 || dow === 6) && totalMins > 90);
@@ -549,12 +575,29 @@ function renderSelectedDaySchedule() {
   durBadge.className = "pill " + (isOverloaded ? "pill-warn" : totalMins > 0 ? "pill-ok" : "pill-muted");
 
   const box = $("day-schedule-list");
+  const visibleTasks = phoneOnlyFilter ? tasks.filter((t) => isPhoneFriendlyTask(t)) : tasks;
+
   if (!tasks.length) {
     box.innerHTML = `<div class="log-card"><span class="muted">На этот день пока нет задач по времени. Добавь слот ниже!</span></div>`;
     return;
   }
 
-  box.innerHTML = tasks
+  if (!visibleTasks.length && phoneOnlyFilter) {
+    box.innerHTML = `<div class="log-card row-between wrap">
+      <span class="muted">На этот день нет задач «с телефона» (скрыто ПК-задач: ${tasks.length}).</span>
+      <button type="button" class="btn btn-sm btn-ghost" id="btn-show-all-day-inline">Показать все (${tasks.length})</button>
+    </div>`;
+    const inlineBtn = $("btn-show-all-day-inline");
+    if (inlineBtn) {
+      inlineBtn.addEventListener("click", () => {
+        phoneOnlyFilter = false;
+        renderSelectedDaySchedule();
+      });
+    }
+    return;
+  }
+
+  box.innerHTML = visibleTasks
     .map((t) => {
       const timeLabel =
         t.startTime && t.endTime
@@ -563,6 +606,7 @@ function renderSelectedDaySchedule() {
           ? `с ${t.startTime}`
           : "В любое время";
       const catClass = `cat-${t.category || "devops"}`;
+      const isPhone = isPhoneFriendlyTask(t);
       const resHtml = t.resource
         ? t.url
           ? `<a href="${escapeAttr(t.url)}" target="_blank" rel="noopener" class="tag" style="text-decoration:none;">🎓 ${escapeHtml(t.resource)} ↗</a>`
@@ -575,12 +619,14 @@ function renderSelectedDaySchedule() {
             <div class="task-badges">
               <span class="time-badge">${escapeHtml(timeLabel)}</span>
               <span class="cat-badge ${catClass}">${escapeHtml(CAT_LABELS[t.category] || "Дело")}</span>
+              ${isPhone ? `<span class="tag" title="Показывается на виджете iPhone">📱 С телефона</span>` : ""}
               ${resHtml}
             </div>
             <div class="task-text">${escapeHtml(t.title)}</div>
           </div>
         </label>
         <div class="task-actions">
+          <button type="button" class="icon-btn" data-phone-task="${escapeAttr(t.id)}" title="${isPhone ? "Убрать с виджета iPhone" : "Показать на виджете iPhone"}">📱</button>
           <button type="button" class="icon-btn" data-edit-task="${escapeAttr(t.id)}" title="Изменить время или текст">✏️</button>
           <button type="button" class="icon-btn" data-shift-task="${escapeAttr(t.id)}" title="Перенести на следующий день">→</button>
           <button type="button" class="icon-btn" data-del-task="${escapeAttr(t.id)}" title="Удалить">✕</button>
@@ -601,6 +647,18 @@ function renderSelectedDaySchedule() {
         renderSelectedDaySchedule();
         renderPlan60Overview();
       }
+    });
+  });
+
+  box.querySelectorAll("[data-phone-task]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const list = state.scheduledTasks[selectedDate] || [];
+      const item = list.find((x) => x.id === btn.dataset.phoneTask);
+      if (!item) return;
+      item.phoneFriendly = !isPhoneFriendlyTask(item);
+      markDirty();
+      renderSelectedDaySchedule();
+      toast(item.phoneFriendly ? "📱 Задача добавлена в виджет iPhone" : "💻 Задача скрыта с виджета iPhone (только ПК)");
     });
   });
 
@@ -1455,16 +1513,33 @@ $("form-add-task").addEventListener("submit", (e) => {
     endTime,
     title,
     category,
+    phoneFriendly: $("task-phone").checked,
     done: false,
   });
   setTasksForDate(selectedDate, list);
   $("task-title").value = "";
+  taskPhoneManual = false;
+  $("task-phone").checked = true;
   markDirty();
   renderAll();
   toast(`Добавлено в план на ${selectedDate}`);
 });
 
-$("task-title").addEventListener("input", () => renderSelectedDayPosts());
+$("btn-toggle-phone-only").addEventListener("click", () => {
+  phoneOnlyFilter = !phoneOnlyFilter;
+  renderSelectedDaySchedule();
+});
+
+$("task-phone").addEventListener("change", () => {
+  taskPhoneManual = true;
+});
+
+$("task-title").addEventListener("input", () => {
+  if (!taskPhoneManual) {
+    $("task-phone").checked = isPhoneFriendlyTask({ title: $("task-title").value });
+  }
+  renderSelectedDayPosts();
+});
 $("day-fact").addEventListener("input", () => renderSelectedDayPosts());
 
 $("btn-save-day").addEventListener("click", () => {
@@ -1611,6 +1686,292 @@ $("input-import-json").addEventListener("change", async (e) => {
   } catch {
     toast("Ошибка чтения JSON");
   }
+});
+
+function buildScriptableWidgetCode(cfg) {
+  const owner = JSON.stringify(cfg.owner || "Rimelaa");
+  const repo = JSON.stringify(cfg.repo || "life-tracker-vault");
+  const branch = JSON.stringify(cfg.branch || "main");
+  const token = JSON.stringify(cfg.token || "PASTE_GITHUB_TOKEN_HERE");
+  return `// Life & DevOps Tracker — iPhone 15 Pro Home Screen Widget (Scriptable)
+// Показывает задачи с телефона; по тапу открывает полный трекер со всеми задачами.
+
+const OWNER = ${owner};
+const REPO = ${repo};
+const BRANCH = ${branch};
+const GITHUB_TOKEN = ${token};
+const TRACKER_URL = "https://rimelaa.github.io/life-tracker/";
+
+const CACHE_FILE = "life_tracker_state_cache.json";
+const DOW_SHORT = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+const MONTHS_SHORT = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+
+function localDateIso(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return \`\${y}-\${m}-\${day}\`;
+}
+
+function addDaysIso(iso, delta) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + delta);
+  return localDateIso(dt);
+}
+
+function parseIsoLocal(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function isPhoneFriendlyTask(task) {
+  if (!task) return false;
+  if (typeof task.phoneFriendly === "boolean") return task.phoneFriendly;
+  const title = String(task.title || "");
+  if (/^\\s*(практика|лаба|тренажёр)\\b/i.test(title)) return false;
+  if (/поднять ubuntu|wsl2|\\bvm\\b|minikube|k3s|killercoda|sadservers|переписать dockerfile|docker-compose|добавить в пайплайн|довести пайплайн|helm-чарт|terraform apply|ansible-роль|kube-prometheus|скрипт парсинга|распаковать/i.test(title)) {
+    return false;
+  }
+  return true;
+}
+
+async function loadState() {
+  const fm = FileManager.local();
+  const cachePath = fm.joinPath(fm.documentsDirectory(), CACHE_FILE);
+
+  if (GITHUB_TOKEN && GITHUB_TOKEN !== "PASTE_GITHUB_TOKEN_HERE") {
+    try {
+      const url = \`https://api.github.com/repos/\${encodeURIComponent(OWNER)}/\${encodeURIComponent(REPO)}/contents/data/state.json?ref=\${encodeURIComponent(BRANCH)}\`;
+      const req = new Request(url);
+      req.timeoutInterval = 12;
+      req.headers = {
+        Authorization: \`Bearer \${GITHUB_TOKEN}\`,
+        Accept: "application/vnd.github.raw+json",
+        "User-Agent": "Scriptable-LifeTracker",
+      };
+      const raw = await req.loadString();
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.meta) {
+        fm.writeString(cachePath, raw);
+        return { state: parsed, offline: false };
+      }
+    } catch (e) {}
+  }
+
+  if (fm.fileExists(cachePath)) {
+    try {
+      return { state: JSON.parse(fm.readString(cachePath)), offline: true };
+    } catch (e) {}
+  }
+  return { state: null, offline: true };
+}
+
+function catColor(cat) {
+  if (cat === "ege") return new Color("#f59e0b");
+  if (cat === "career") return new Color("#38bdf8");
+  if (cat === "life") return new Color("#a78bfa");
+  return new Color("#10b981");
+}
+
+function buildWidget(state, offline) {
+  const w = new ListWidget();
+  w.url = TRACKER_URL;
+  w.setPadding(12, 14, 12, 14);
+
+  const grad = new LinearGradient();
+  grad.locations = [0, 1];
+  grad.colors = [new Color("#0b0f17"), new Color("#131e30")];
+  w.backgroundGradient = grad;
+
+  if (!state) {
+    const errTitle = w.addText("🔒 Life Tracker");
+    errTitle.font = Font.boldSystemFont(14);
+    errTitle.textColor = new Color("#e6edf7");
+    w.addSpacer(6);
+    const errMsg = w.addText("Вставь GitHub Token в скрипт или проверь сеть. Тап → открыть трекер.");
+    errMsg.font = Font.systemFont(11);
+    errMsg.textColor = new Color("#8fa1be");
+    return w;
+  }
+
+  const family = config.widgetFamily || "medium";
+  const today = localDateIso();
+  const dt = parseIsoLocal(today);
+  const dateLabel = \`\${DOW_SHORT[dt.getDay()]}, \${dt.getDate()} \${MONTHS_SHORT[dt.getMonth()]}\`;
+
+  const allToday = [...(state.scheduledTasks?.[today] || [])].sort((a, b) =>
+    (a.startTime || "99:99").localeCompare(b.startTime || "99:99")
+  );
+  const doneToday = allToday.filter((t) => t.done);
+  const phoneTodo = allToday.filter((t) => !t.done && isPhoneFriendlyTask(t));
+  const pcTodo = allToday.filter((t) => !t.done && !isPhoneFriendlyTask(t));
+
+  const allTopics = (state.devopsWeeks || []).flatMap((wk) => wk.topics || []);
+  const doneTopics = allTopics.filter((t) => t.done).length;
+  const devopsPct = allTopics.length ? Math.round((doneTopics / allTopics.length) * 100) : 0;
+
+  const goalDate = parseIsoLocal(state.meta?.goalDate || "2027-09-01");
+  const daysLeft = Math.max(0, Math.round((goalDate - dt) / 86400000));
+  const nextDeadline = (state.deadlines || []).find((d) => !d.done && d.critical) || (state.deadlines || []).find((d) => !d.done);
+
+  const header = w.addStack();
+  header.layoutHorizontally();
+  header.centerAlignContent();
+  const leftTitle = header.addText(family === "small" ? "📱 С телефона" : \`📱 С телефона • \${dateLabel}\`);
+  leftTitle.font = Font.boldSystemFont(family === "small" ? 12 : 13);
+  leftTitle.textColor = new Color("#e6edf7");
+  leftTitle.lineLimit = 1;
+
+  if (family !== "small") {
+    header.addSpacer();
+    const kpi = header.addText(\`DevOps \${devopsPct}% • \${daysLeft}д до 1.09\${offline ? " (кэш)" : ""}\`);
+    kpi.font = Font.semiboldSystemFont(10.5);
+    kpi.textColor = new Color("#10b981");
+    kpi.lineLimit = 1;
+  }
+
+  w.addSpacer(8);
+  const maxItems = family === "small" ? 2 : family === "large" ? 6 : 3;
+
+  if (phoneTodo.length > 0) {
+    for (const task of phoneTodo.slice(0, maxItems)) {
+      const row = w.addStack();
+      row.layoutHorizontally();
+      row.centerAlignContent();
+      row.spacing = 6;
+
+      const dot = row.addText("●");
+      dot.font = Font.systemFont(8);
+      dot.textColor = catColor(task.category);
+
+      if (task.startTime && family !== "small") {
+        const tm = row.addText(task.startTime);
+        tm.font = Font.semiboldMonospacedSystemFont(10.5);
+        tm.textColor = new Color("#38bdf8");
+      }
+
+      const txt = row.addText(task.title);
+      txt.font = Font.systemFont(family === "small" ? 11 : 12);
+      txt.textColor = new Color("#e6edf7");
+      txt.lineLimit = 1;
+      w.addSpacer(4);
+    }
+
+    if (phoneTodo.length > maxItems) {
+      const more = w.addText(\`+ ещё \${phoneTodo.length - maxItems} мобильных задач…\`);
+      more.font = Font.systemFont(10);
+      more.textColor = new Color("#8fa1be");
+    }
+  } else {
+    const okTxt = w.addText("✅ Мобильные задачи на сегодня закрыты!");
+    okTxt.font = Font.semiboldSystemFont(family === "small" ? 11 : 12.5);
+    okTxt.textColor = new Color("#6ee7b7");
+    w.addSpacer(4);
+
+    if (pcTodo.length > 0) {
+      const pcInfo = w.addText(\`💻 На ПК сегодня осталось: \${pcTodo.length} (тап → открыть всё)\`);
+      pcInfo.font = Font.systemFont(11);
+      pcInfo.textColor = new Color("#8fa1be");
+      pcInfo.lineLimit = 2;
+    } else if (nextDeadline) {
+      const dlTxt = w.addText(\`⚡ Ближайший дедлайн (\${nextDeadline.date}): \${nextDeadline.title}\`);
+      dlTxt.font = Font.systemFont(11);
+      dlTxt.textColor = new Color("#fcd34d");
+      dlTxt.lineLimit = 2;
+    }
+  }
+
+  if (family === "large" && phoneTodo.length < 3) {
+    const tomorrow = addDaysIso(today, 1);
+    const tomorrowPhone = (state.scheduledTasks?.[tomorrow] || []).filter((t) => !t.done && isPhoneFriendlyTask(t));
+    if (tomorrowPhone.length > 0) {
+      w.addSpacer(8);
+      const tHead = w.addText("Завтра с телефона:");
+      tHead.font = Font.semiboldSystemFont(11);
+      tHead.textColor = new Color("#8fa1be");
+      w.addSpacer(4);
+      for (const task of tomorrowPhone.slice(0, 2)) {
+        const tRow = w.addText(\`• \${task.startTime ? task.startTime + " " : ""}\${task.title}\`);
+        tRow.font = Font.systemFont(11);
+        tRow.textColor = new Color("#cbd5e1");
+        tRow.lineLimit = 1;
+        w.addSpacer(2);
+      }
+    }
+  }
+
+  w.addSpacer();
+  const footer = w.addStack();
+  footer.layoutHorizontally();
+  footer.centerAlignContent();
+  if (family === "small") {
+    const fTxt = footer.addText(\`Все дела: \${doneToday.length}/\${allToday.length}\`);
+    fTxt.font = Font.systemFont(10);
+    fTxt.textColor = new Color("#8fa1be");
+  } else {
+    const leftF = footer.addText(\`Всего на день (ПК+тел): \${doneToday.length}/\${allToday.length}\`);
+    leftF.font = Font.systemFont(10);
+    leftF.textColor = new Color("#8fa1be");
+    footer.addSpacer();
+    const rightF = footer.addText("Тап → открыть всё ↗");
+    rightF.font = Font.semiboldSystemFont(10);
+    rightF.textColor = new Color("#38bdf8");
+  }
+
+  return w;
+}
+
+const { state, offline } = await loadState();
+const widget = buildWidget(state, offline);
+if (config.runsInWidget) {
+  Script.setWidget(widget);
+} else {
+  await widget.presentMedium();
+}
+Script.complete();
+`;
+}
+
+async function copyTextSafe(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  const ok = document.execCommand("copy");
+  document.body.removeChild(ta);
+  return ok;
+}
+
+$("btn-copy-widget").addEventListener("click", async () => {
+  const cfg = getAuthCfg();
+  const code = buildScriptableWidgetCode(cfg);
+  const ok = await copyTextSafe(code);
+  if (!cfg.token) {
+    toast(ok ? "Код скопирован! Не забудь вставить свой GitHub Token вместо PASTE_GITHUB_TOKEN_HERE." : "Не удалось скопировать.");
+  } else {
+    toast(ok ? "📋 Готовый код виджета (с твоим токеном) скопирован! Вставь в Scriptable." : "Не удалось скопировать.");
+  }
+});
+
+$("btn-download-widget").addEventListener("click", () => {
+  const cfg = getAuthCfg();
+  const code = buildScriptableWidgetCode(cfg);
+  const blob = new Blob([code], { type: "application/javascript;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "LifeTrackerWidget.js";
+  a.click();
+  toast("⬇️ Файл LifeTrackerWidget.js скачан!");
 });
 
 window.addEventListener("beforeunload", (e) => {

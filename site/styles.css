@@ -61,7 +61,7 @@ body {
 .app-shell {
   max-width: 1140px;
   margin: 0 auto;
-  padding: 20px 16px 64px;
+  padding: max(20px, env(safe-area-inset-top)) 16px max(64px, env(safe-area-inset-bottom));
 }
 
 .topbar {

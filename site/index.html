@@ -2,7 +2,14 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Tracker" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.svg" />
   <title>Life & DevOps AI Tracker 🔒</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -143,6 +150,9 @@
                 <h2 id="selected-day-heading">План на день</h2>
                 <p class="muted" id="selected-day-subtitle">Будни: фокус до 17:00 (2–2.5 ч) • Вс: табу на зубрёжку</p>
               </div>
+              <button type="button" id="btn-toggle-phone-only" class="chip" title="Показать все задачи или только те, что можно сделать с телефона">
+                📱 Только с телефона: Выкл
+              </button>
             </div>
 
             <!-- SCHEDULED TIME-SLOTTED TASKS LIST -->
@@ -167,6 +177,10 @@
                     <option value="career">Карьера / Собесы</option>
                     <option value="life">Жизнь / Язык / Отдых</option>
                   </select>
+                </label>
+                <label class="chip-check" style="align-self:flex-end;">
+                  <input type="checkbox" id="task-phone" checked />
+                  <span>📱 С телефона</span>
                 </label>
               </div>
               <div class="add-task-main">
@@ -216,6 +230,28 @@
               <div id="deadlines-list" class="stack-sm"></div>
             </div>
           </div>
+        </div>
+
+        <div class="card" style="margin-top:14px;">
+          <h2>📱 Виджет для iPhone 15 Pro (Scriptable) и автозапуск Opera GX</h2>
+          <p class="muted" style="margin-bottom:12px;">
+            На виджете iPhone отображаются только задачи, которые можно сделать с телефона (помечены значком 📱), а по нажатию на виджет открывается полный трекер со всеми задачами.
+          </p>
+          <div class="row-gap wrap" style="margin-bottom:12px;">
+            <button type="button" id="btn-copy-widget" class="btn btn-primary">
+              📋 Скопировать готовый код виджета (с моим токеном)
+            </button>
+            <button type="button" id="btn-download-widget" class="btn btn-ghost">
+              ⬇️ Скачать LifeTrackerWidget.js
+            </button>
+          </div>
+          <ol class="muted" style="padding-left:18px;margin:0;line-height:1.6;">
+            <li>Скачай бесплатное приложение <strong>Scriptable</strong> из App Store на iPhone 15 Pro.</li>
+            <li>Открой этот сайт на iPhone → зайди в <strong>Настройки</strong> → нажми <strong>«Скопировать готовый код виджета»</strong> (твой токен подставится автоматически).</li>
+            <li>В <strong>Scriptable</strong> нажми <code>+</code> (новый скрипт), вставь код, назови <code>LifeTracker</code> и нажми <code>Done</code>.</li>
+            <li>Зажми пустое место на экране «Домой» iPhone → <code>+</code> → найди <strong>Scriptable</strong> → выбери средний (<strong>Medium</strong>) или большой (<strong>Large</strong>) виджет.</li>
+            <li>Зажми добавленный виджет → <strong>Изменить виджет</strong>: <code>Script</code> = <code>LifeTracker</code>, <code>When Interacting</code> = <code>Open URL</code>, <code>URL</code> = <code>https://rimelaa.github.io/life-tracker/</code>.</li>
+          </ol>
         </div>
       </section>
 
@@ -375,6 +411,28 @@
               </div>
             </div>
           </div>
+        </div>
+
+        <div class="card" style="margin-top:14px;">
+          <h2>📱 Виджет для iPhone 15 Pro (Scriptable) и автозапуск Opera GX</h2>
+          <p class="muted" style="margin-bottom:12px;">
+            На виджете iPhone отображаются только задачи, которые можно сделать с телефона (помечены значком 📱), а по нажатию на виджет открывается полный трекер со всеми задачами.
+          </p>
+          <div class="row-gap wrap" style="margin-bottom:12px;">
+            <button type="button" id="btn-copy-widget" class="btn btn-primary">
+              📋 Скопировать готовый код виджета (с моим токеном)
+            </button>
+            <button type="button" id="btn-download-widget" class="btn btn-ghost">
+              ⬇️ Скачать LifeTrackerWidget.js
+            </button>
+          </div>
+          <ol class="muted" style="padding-left:18px;margin:0;line-height:1.6;">
+            <li>Скачай бесплатное приложение <strong>Scriptable</strong> из App Store на iPhone 15 Pro.</li>
+            <li>Открой этот сайт на iPhone → зайди в <strong>Настройки</strong> → нажми <strong>«Скопировать готовый код виджета»</strong> (твой токен подставится автоматически).</li>
+            <li>В <strong>Scriptable</strong> нажми <code>+</code> (новый скрипт), вставь код, назови <code>LifeTracker</code> и нажми <code>Done</code>.</li>
+            <li>Зажми пустое место на экране «Домой» iPhone → <code>+</code> → найди <strong>Scriptable</strong> → выбери средний (<strong>Medium</strong>) или большой (<strong>Large</strong>) виджет.</li>
+            <li>Зажми добавленный виджет → <strong>Изменить виджет</strong>: <code>Script</code> = <code>LifeTracker</code>, <code>When Interacting</code> = <code>Open URL</code>, <code>URL</code> = <code>https://rimelaa.github.io/life-tracker/</code>.</li>
+          </ol>
         </div>
       </section>
     </main>
