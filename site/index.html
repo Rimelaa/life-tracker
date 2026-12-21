@@ -123,14 +123,14 @@
 
         <!-- DATE NAVIGATOR STRIP -->
         <div class="card date-nav-card">
-          <div class="row-between wrap" style="margin-bottom:10px;">
-            <div class="row-gap wrap">
+          <div class="row-between wrap date-nav-top" style="margin-bottom:10px;">
+            <div class="row-gap wrap date-nav-controls">
               <button id="btn-prev-day" class="btn btn-sm" title="Предыдущий день">← День</button>
               <input type="date" id="selected-date-picker" class="date-picker-input" />
               <button id="btn-next-day" class="btn btn-sm" title="Следующий день">День →</button>
               <button id="btn-go-today" class="btn btn-sm btn-ghost">Сегодня</button>
             </div>
-            <div class="row-gap wrap">
+            <div class="row-gap wrap date-nav-actions">
               <span id="day-duration-badge" class="pill pill-muted">⏱ 0 мин</span>
               <button id="btn-pull-next-task" class="btn btn-sm btn-ghost" title="Сделал всё раньше? Подтянуть следующую задачу с завтра на сегодня (без дубля)">
                 ⚡ Взять задачу с завтра
@@ -237,11 +237,11 @@
           <p class="muted" style="margin-bottom:12px;">
             На виджете iPhone отображаются только задачи, которые можно сделать с телефона (помечены значком 📱), а по нажатию на виджет открывается полный трекер со всеми задачами.
           </p>
-          <div class="row-gap wrap" style="margin-bottom:12px;">
-            <button type="button" id="btn-copy-widget" class="btn btn-primary">
+          <div class="row-gap wrap widget-actions-row" style="margin-bottom:12px;">
+            <button type="button" id="btn-copy-widget" data-copy-widget class="btn btn-primary">
               📋 Скопировать готовый код виджета (с моим токеном)
             </button>
-            <button type="button" id="btn-download-widget" class="btn btn-ghost">
+            <button type="button" id="btn-download-widget" data-download-widget class="btn btn-ghost">
               ⬇️ Скачать LifeTrackerWidget.js
             </button>
           </div>
@@ -418,11 +418,11 @@
           <p class="muted" style="margin-bottom:12px;">
             На виджете iPhone отображаются только задачи, которые можно сделать с телефона (помечены значком 📱), а по нажатию на виджет открывается полный трекер со всеми задачами.
           </p>
-          <div class="row-gap wrap" style="margin-bottom:12px;">
-            <button type="button" id="btn-copy-widget" class="btn btn-primary">
+          <div class="row-gap wrap widget-actions-row" style="margin-bottom:12px;">
+            <button type="button" id="btn-copy-widget-settings" data-copy-widget class="btn btn-primary">
               📋 Скопировать готовый код виджета (с моим токеном)
             </button>
-            <button type="button" id="btn-download-widget" class="btn btn-ghost">
+            <button type="button" id="btn-download-widget-settings" data-download-widget class="btn btn-ghost">
               ⬇️ Скачать LifeTrackerWidget.js
             </button>
           </div>

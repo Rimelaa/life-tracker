@@ -1767,38 +1767,149 @@ async function loadState() {
   return { state: null, offline: true };
 }
 
-function catColor(cat) {
-  if (cat === "ege") return new Color("#f59e0b");
-  if (cat === "career") return new Color("#38bdf8");
-  if (cat === "life") return new Color("#a78bfa");
-  return new Color("#10b981");
+function catMeta(cat) {
+  if (cat === "ege") {
+    return { label: "ЕГЭ", color: new Color("#f59e0b"), bg: new Color("#f59e0b", 0.16) };
+  }
+  if (cat === "career") {
+    return { label: "Карьера", color: new Color("#38bdf8"), bg: new Color("#38bdf8", 0.16) };
+  }
+  if (cat === "life") {
+    return { label: "Жизнь", color: new Color("#a78bfa"), bg: new Color("#a78bfa", 0.16) };
+  }
+  return { label: "DevOps", color: new Color("#10b981"), bg: new Color("#10b981", 0.16) };
+}
+
+function addSymbol(stack, name, size, color) {
+  const sym = SFSymbol.named(name);
+  if (!sym) return null;
+  sym.applyFont(Font.semiboldSystemFont(size));
+  const img = stack.addImage(sym.image);
+  img.imageSize = new Size(size, size);
+  img.tintColor = color;
+  return img;
+}
+
+function formatTaskTime(task) {
+  if (task.startTime && task.endTime) return \`\${task.startTime}–\${task.endTime}\`;
+  if (task.startTime) return task.startTime;
+  return "";
+}
+
+function addFeaturedTaskCard(parent, task, isSmall) {
+  const meta = catMeta(task.category);
+  const card = parent.addStack();
+  card.layoutVertically();
+  card.backgroundColor = new Color("#1e293b", 0.72);
+  card.borderWidth = 1;
+  card.borderColor = new Color("#334155", 0.65);
+  card.cornerRadius = 12;
+  card.setPadding(isSmall ? 8 : 9, isSmall ? 9 : 11, isSmall ? 8 : 9, isSmall ? 9 : 11);
+
+  const topRow = card.addStack();
+  topRow.layoutHorizontally();
+  topRow.centerAlignContent();
+  topRow.spacing = 6;
+
+  const badge = topRow.addStack();
+  badge.layoutHorizontally();
+  badge.centerAlignContent();
+  badge.backgroundColor = meta.bg;
+  badge.cornerRadius = 6;
+  badge.setPadding(2, 6, 2, 6);
+  const bTxt = badge.addText(meta.label);
+  bTxt.font = Font.semiboldSystemFont(isSmall ? 9.5 : 10);
+  bTxt.textColor = meta.color;
+  bTxt.lineLimit = 1;
+
+  const timeStr = isSmall ? (task.startTime || "") : formatTaskTime(task);
+  if (timeStr) {
+    const tm = topRow.addText(timeStr);
+    tm.font = Font.semiboldMonospacedSystemFont(isSmall ? 10 : 10.5);
+    tm.textColor = new Color("#38bdf8");
+    tm.lineLimit = 1;
+  }
+  topRow.addSpacer();
+
+  card.addSpacer(5);
+
+  const titleTxt = card.addText(task.title);
+  titleTxt.font = Font.mediumSystemFont(isSmall ? 11.5 : 12.5);
+  titleTxt.textColor = new Color("#f8fafc");
+  titleTxt.lineLimit = 4;
+  titleTxt.minimumScaleFactor = isSmall ? 0.82 : 0.85;
+
+  if (!isSmall && task.resource) {
+    card.addSpacer(4);
+    const resTxt = card.addText(\`🎓 \${task.resource}\`);
+    resTxt.font = Font.systemFont(10);
+    resTxt.textColor = new Color("#94a3b8");
+    resTxt.lineLimit = 1;
+  }
+}
+
+function addCompactTaskCard(parent, task, lineLimit) {
+  const meta = catMeta(task.category);
+  const card = parent.addStack();
+  card.layoutHorizontally();
+  card.topAlignContent();
+  card.backgroundColor = new Color("#1e293b", 0.68);
+  card.borderWidth = 1;
+  card.borderColor = new Color("#334155", 0.55);
+  card.cornerRadius = 10;
+  card.setPadding(6, 9, 6, 9);
+  card.spacing = 6;
+
+  const dot = card.addText("●");
+  dot.font = Font.systemFont(8);
+  dot.textColor = meta.color;
+
+  if (task.startTime) {
+    const tm = card.addText(task.startTime);
+    tm.font = Font.semiboldMonospacedSystemFont(10.5);
+    tm.textColor = new Color("#38bdf8");
+    tm.lineLimit = 1;
+  }
+
+  const txt = card.addText(task.title);
+  txt.font = Font.mediumSystemFont(11.5);
+  txt.textColor = new Color("#f1f5f9");
+  txt.lineLimit = lineLimit;
+  txt.minimumScaleFactor = 0.86;
 }
 
 function buildWidget(state, offline) {
+  const family = config.widgetFamily || "medium";
+  const isSmall = family === "small";
+  const isLarge = family === "large";
+
   const w = new ListWidget();
   w.url = TRACKER_URL;
-  w.setPadding(12, 14, 12, 14);
+  w.setPadding(isSmall ? 11 : 12, isSmall ? 12 : 14, isSmall ? 10 : 11, isSmall ? 12 : 14);
 
   const grad = new LinearGradient();
-  grad.locations = [0, 1];
-  grad.colors = [new Color("#0b0f17"), new Color("#131e30")];
+  grad.startPoint = new Point(0, 0);
+  grad.endPoint = new Point(1, 1);
+  grad.locations = [0, 0.55, 1];
+  grad.colors = [new Color("#080d18"), new Color("#0f172a"), new Color("#16243d")];
   w.backgroundGradient = grad;
 
   if (!state) {
     const errTitle = w.addText("🔒 Life Tracker");
     errTitle.font = Font.boldSystemFont(14);
-    errTitle.textColor = new Color("#e6edf7");
+    errTitle.textColor = new Color("#f8fafc");
     w.addSpacer(6);
     const errMsg = w.addText("Вставь GitHub Token в скрипт или проверь сеть. Тап → открыть трекер.");
     errMsg.font = Font.systemFont(11);
-    errMsg.textColor = new Color("#8fa1be");
+    errMsg.textColor = new Color("#94a3b8");
     return w;
   }
 
-  const family = config.widgetFamily || "medium";
   const today = localDateIso();
   const dt = parseIsoLocal(today);
-  const dateLabel = \`\${DOW_SHORT[dt.getDay()]}, \${dt.getDate()} \${MONTHS_SHORT[dt.getMonth()]}\`;
+  const dateLabel = isSmall
+    ? \`\${dt.getDate()} \${MONTHS_SHORT[dt.getMonth()]}\`
+    : \`\${DOW_SHORT[dt.getDay()]}, \${dt.getDate()} \${MONTHS_SHORT[dt.getMonth()]}\`;
 
   const allToday = [...(state.scheduledTasks?.[today] || [])].sort((a, b) =>
     (a.startTime || "99:99").localeCompare(b.startTime || "99:99")
@@ -1813,110 +1924,180 @@ function buildWidget(state, offline) {
 
   const goalDate = parseIsoLocal(state.meta?.goalDate || "2027-09-01");
   const daysLeft = Math.max(0, Math.round((goalDate - dt) / 86400000));
-  const nextDeadline = (state.deadlines || []).find((d) => !d.done && d.critical) || (state.deadlines || []).find((d) => !d.done);
+  const nextDeadline =
+    (state.deadlines || []).find((d) => !d.done && d.critical) ||
+    (state.deadlines || []).find((d) => !d.done);
 
   const header = w.addStack();
   header.layoutHorizontally();
   header.centerAlignContent();
-  const leftTitle = header.addText(family === "small" ? "📱 С телефона" : \`📱 С телефона • \${dateLabel}\`);
-  leftTitle.font = Font.boldSystemFont(family === "small" ? 12 : 13);
-  leftTitle.textColor = new Color("#e6edf7");
+  header.spacing = 6;
+
+  addSymbol(header, "iphone", isSmall ? 12 : 13, new Color("#38bdf8"));
+
+  const leftTitle = header.addText(dateLabel);
+  leftTitle.font = Font.boldSystemFont(isSmall ? 12.5 : 13.5);
+  leftTitle.textColor = new Color("#f8fafc");
   leftTitle.lineLimit = 1;
 
-  if (family !== "small") {
-    header.addSpacer();
-    const kpi = header.addText(\`DevOps \${devopsPct}% • \${daysLeft}д до 1.09\${offline ? " (кэш)" : ""}\`);
-    kpi.font = Font.semiboldSystemFont(10.5);
-    kpi.textColor = new Color("#10b981");
-    kpi.lineLimit = 1;
-  }
+  header.addSpacer();
+
+  const pill = header.addStack();
+  pill.layoutHorizontally();
+  pill.centerAlignContent();
+  pill.backgroundColor = new Color("#10b981", 0.16);
+  pill.borderWidth = 1;
+  pill.borderColor = new Color("#10b981", 0.35);
+  pill.cornerRadius = 8;
+  pill.setPadding(2.5, isSmall ? 6 : 8, 2.5, isSmall ? 6 : 8);
+
+  const kpiText = isSmall
+    ? \`\${devopsPct}%\`
+    : \`DevOps \${devopsPct}% • \${daysLeft}д\${offline ? " • кэш" : ""}\`;
+  const kpi = pill.addText(kpiText);
+  kpi.font = Font.semiboldSystemFont(isSmall ? 10 : 10.5);
+  kpi.textColor = new Color("#34d399");
+  kpi.lineLimit = 1;
 
   w.addSpacer(8);
-  const maxItems = family === "small" ? 2 : family === "large" ? 6 : 3;
 
-  if (phoneTodo.length > 0) {
-    for (const task of phoneTodo.slice(0, maxItems)) {
-      const row = w.addStack();
-      row.layoutHorizontally();
-      row.centerAlignContent();
-      row.spacing = 6;
+  const maxItems = isSmall ? 2 : isLarge ? 6 : 3;
+  const visibleTasks = phoneTodo.slice(0, maxItems);
+  const overflowCount = Math.max(0, phoneTodo.length - visibleTasks.length);
 
-      const dot = row.addText("●");
-      dot.font = Font.systemFont(8);
-      dot.textColor = catColor(task.category);
-
-      if (task.startTime && family !== "small") {
-        const tm = row.addText(task.startTime);
-        tm.font = Font.semiboldMonospacedSystemFont(10.5);
-        tm.textColor = new Color("#38bdf8");
+  if (visibleTasks.length > 0) {
+    if (visibleTasks.length === 1 || (isLarge && visibleTasks.length === 2)) {
+      for (let i = 0; i < visibleTasks.length; i++) {
+        addFeaturedTaskCard(w, visibleTasks[i], isSmall);
+        if (i < visibleTasks.length - 1) w.addSpacer(7);
       }
+    } else if ((!isSmall && visibleTasks.length === 2) || (isLarge && visibleTasks.length <= 4)) {
+      for (let i = 0; i < visibleTasks.length; i++) {
+        addCompactTaskCard(w, visibleTasks[i], 2);
+        if (i < visibleTasks.length - 1) w.addSpacer(5);
+      }
+    } else {
+      const group = w.addStack();
+      group.layoutVertically();
+      group.backgroundColor = new Color("#1e293b", 0.65);
+      group.borderWidth = 1;
+      group.borderColor = new Color("#334155", 0.55);
+      group.cornerRadius = 11;
+      group.setPadding(isSmall ? 7 : 8, isSmall ? 8 : 10, isSmall ? 7 : 8, isSmall ? 8 : 10);
+      group.spacing = 5;
 
-      const txt = row.addText(task.title);
-      txt.font = Font.systemFont(family === "small" ? 11 : 12);
-      txt.textColor = new Color("#e6edf7");
-      txt.lineLimit = 1;
-      w.addSpacer(4);
-    }
+      for (const task of visibleTasks) {
+        const meta = catMeta(task.category);
+        const row = group.addStack();
+        row.layoutHorizontally();
+        row.topAlignContent();
+        row.spacing = 5;
 
-    if (phoneTodo.length > maxItems) {
-      const more = w.addText(\`+ ещё \${phoneTodo.length - maxItems} мобильных задач…\`);
-      more.font = Font.systemFont(10);
-      more.textColor = new Color("#8fa1be");
+        const dot = row.addText("●");
+        dot.font = Font.systemFont(isSmall ? 7.5 : 8);
+        dot.textColor = meta.color;
+
+        if (task.startTime && !isSmall) {
+          const tm = row.addText(task.startTime);
+          tm.font = Font.semiboldMonospacedSystemFont(10.5);
+          tm.textColor = new Color("#38bdf8");
+          tm.lineLimit = 1;
+        }
+
+        const txt = row.addText(task.title);
+        txt.font = Font.mediumSystemFont(isSmall ? 10.5 : 11.5);
+        txt.textColor = new Color("#f1f5f9");
+        txt.lineLimit = isSmall ? 2 : 1;
+        txt.minimumScaleFactor = 0.86;
+      }
     }
   } else {
-    const okTxt = w.addText("✅ Мобильные задачи на сегодня закрыты!");
-    okTxt.font = Font.semiboldSystemFont(family === "small" ? 11 : 12.5);
+    const doneCard = w.addStack();
+    doneCard.layoutVertically();
+    doneCard.backgroundColor = new Color("#10b981", 0.12);
+    doneCard.borderWidth = 1;
+    doneCard.borderColor = new Color("#10b981", 0.32);
+    doneCard.cornerRadius = 12;
+    doneCard.setPadding(isSmall ? 8 : 10, isSmall ? 9 : 12, isSmall ? 8 : 10, isSmall ? 9 : 12);
+    doneCard.spacing = 5;
+
+    const okRow = doneCard.addStack();
+    okRow.layoutHorizontally();
+    okRow.centerAlignContent();
+    okRow.spacing = 6;
+    addSymbol(okRow, "checkmark.circle.fill", isSmall ? 13 : 14, new Color("#34d399"));
+    const okTxt = okRow.addText(isSmall ? "Всё закрыто!" : "Мобильные задачи закрыты!");
+    okTxt.font = Font.semiboldSystemFont(isSmall ? 11.5 : 12.5);
     okTxt.textColor = new Color("#6ee7b7");
-    w.addSpacer(4);
+    okTxt.lineLimit = 1;
 
     if (pcTodo.length > 0) {
-      const pcInfo = w.addText(\`💻 На ПК сегодня осталось: \${pcTodo.length} (тап → открыть всё)\`);
-      pcInfo.font = Font.systemFont(11);
-      pcInfo.textColor = new Color("#8fa1be");
+      const pcInfo = doneCard.addText(
+        isSmall ? \`На ПК: \${pcTodo.length}\` : \`На ПК сегодня осталось: \${pcTodo.length} (тап → открыть всё)\`
+      );
+      pcInfo.font = Font.systemFont(isSmall ? 10.5 : 11);
+      pcInfo.textColor = new Color("#cbd5e1");
       pcInfo.lineLimit = 2;
     } else if (nextDeadline) {
-      const dlTxt = w.addText(\`⚡ Ближайший дедлайн (\${nextDeadline.date}): \${nextDeadline.title}\`);
-      dlTxt.font = Font.systemFont(11);
+      const dlTxt = doneCard.addText(\`⚡ Дедлайн \${nextDeadline.date}: \${nextDeadline.title}\`);
+      dlTxt.font = Font.systemFont(isSmall ? 10 : 11);
       dlTxt.textColor = new Color("#fcd34d");
       dlTxt.lineLimit = 2;
     }
   }
 
-  if (family === "large" && phoneTodo.length < 3) {
+  if (isLarge && phoneTodo.length < 3) {
     const tomorrow = addDaysIso(today, 1);
-    const tomorrowPhone = (state.scheduledTasks?.[tomorrow] || []).filter((t) => !t.done && isPhoneFriendlyTask(t));
+    const tomorrowPhone = (state.scheduledTasks?.[tomorrow] || []).filter(
+      (t) => !t.done && isPhoneFriendlyTask(t)
+    );
     if (tomorrowPhone.length > 0) {
-      w.addSpacer(8);
-      const tHead = w.addText("Завтра с телефона:");
+      w.addSpacer(10);
+      const tHead = w.addText("Завтра с телефона");
       tHead.font = Font.semiboldSystemFont(11);
-      tHead.textColor = new Color("#8fa1be");
-      w.addSpacer(4);
-      for (const task of tomorrowPhone.slice(0, 2)) {
-        const tRow = w.addText(\`• \${task.startTime ? task.startTime + " " : ""}\${task.title}\`);
-        tRow.font = Font.systemFont(11);
-        tRow.textColor = new Color("#cbd5e1");
-        tRow.lineLimit = 1;
-        w.addSpacer(2);
+      tHead.textColor = new Color("#94a3b8");
+      w.addSpacer(5);
+      for (let i = 0; i < Math.min(2, tomorrowPhone.length); i++) {
+        addCompactTaskCard(w, tomorrowPhone[i], 2);
+        if (i === 0 && tomorrowPhone.length > 1) w.addSpacer(5);
       }
     }
   }
 
   w.addSpacer();
+
   const footer = w.addStack();
   footer.layoutHorizontally();
   footer.centerAlignContent();
-  if (family === "small") {
-    const fTxt = footer.addText(\`Все дела: \${doneToday.length}/\${allToday.length}\`);
+
+  if (isSmall) {
+    const fTxt = footer.addText(
+      overflowCount > 0
+        ? \`Все: \${doneToday.length}/\${allToday.length} (+\${overflowCount})\`
+        : \`Все: \${doneToday.length}/\${allToday.length}\`
+    );
     fTxt.font = Font.systemFont(10);
-    fTxt.textColor = new Color("#8fa1be");
+    fTxt.textColor = new Color("#94a3b8");
   } else {
-    const leftF = footer.addText(\`Всего на день (ПК+тел): \${doneToday.length}/\${allToday.length}\`);
-    leftF.font = Font.systemFont(10);
-    leftF.textColor = new Color("#8fa1be");
+    const parts = [\`Сегодня: \${doneToday.length}/\${allToday.length}\`];
+    if (pcTodo.length > 0) parts.push(\`ПК: \${pcTodo.length}\`);
+    if (overflowCount > 0) parts.push(\`+\${overflowCount} тел\`);
+
+    const leftF = footer.addText(parts.join(" • "));
+    leftF.font = Font.systemFont(10.5);
+    leftF.textColor = new Color("#94a3b8");
+    leftF.lineLimit = 1;
+
     footer.addSpacer();
-    const rightF = footer.addText("Тап → открыть всё ↗");
-    rightF.font = Font.semiboldSystemFont(10);
+
+    const cta = footer.addStack();
+    cta.layoutHorizontally();
+    cta.centerAlignContent();
+    cta.spacing = 3;
+    const rightF = cta.addText("Открыть");
+    rightF.font = Font.semiboldSystemFont(10.5);
     rightF.textColor = new Color("#38bdf8");
+    addSymbol(cta, "arrow.up.right", 10, new Color("#38bdf8"));
   }
 
   return w;
@@ -1952,26 +2133,30 @@ async function copyTextSafe(text) {
   return ok;
 }
 
-$("btn-copy-widget").addEventListener("click", async () => {
-  const cfg = getAuthCfg();
-  const code = buildScriptableWidgetCode(cfg);
-  const ok = await copyTextSafe(code);
-  if (!cfg.token) {
-    toast(ok ? "Код скопирован! Не забудь вставить свой GitHub Token вместо PASTE_GITHUB_TOKEN_HERE." : "Не удалось скопировать.");
-  } else {
-    toast(ok ? "📋 Готовый код виджета (с твоим токеном) скопирован! Вставь в Scriptable." : "Не удалось скопировать.");
-  }
+document.querySelectorAll("[data-copy-widget]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const cfg = getAuthCfg();
+    const code = buildScriptableWidgetCode(cfg);
+    const ok = await copyTextSafe(code);
+    if (!cfg.token) {
+      toast(ok ? "Код скопирован! Не забудь вставить свой GitHub Token вместо PASTE_GITHUB_TOKEN_HERE." : "Не удалось скопировать.");
+    } else {
+      toast(ok ? "📋 Готовый код виджета (с твоим токеном) скопирован! Вставь в Scriptable." : "Не удалось скопировать.");
+    }
+  });
 });
 
-$("btn-download-widget").addEventListener("click", () => {
-  const cfg = getAuthCfg();
-  const code = buildScriptableWidgetCode(cfg);
-  const blob = new Blob([code], { type: "application/javascript;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "LifeTrackerWidget.js";
-  a.click();
-  toast("⬇️ Файл LifeTrackerWidget.js скачан!");
+document.querySelectorAll("[data-download-widget]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const cfg = getAuthCfg();
+    const code = buildScriptableWidgetCode(cfg);
+    const blob = new Blob([code], { type: "application/javascript;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "LifeTrackerWidget.js";
+    a.click();
+    toast("⬇️ Файл LifeTrackerWidget.js скачан!");
+  });
 });
 
 window.addEventListener("beforeunload", (e) => {
