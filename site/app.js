@@ -1725,6 +1725,21 @@ function parseIsoLocal(iso) {
   return new Date(y, m - 1, d);
 }
 
+function parseTimeMinutes(hhmm) {
+  if (!hhmm || !/^\\d{1,2}:\\d{2}$/.test(String(hhmm))) return null;
+  const [h, m] = String(hhmm).split(":").map(Number);
+  return h * 60 + m;
+}
+
+function isTaskVisibleNow(task, now = new Date()) {
+  if (!task || task.done) return false;
+  if (!task.showAtStartTime) return true;
+  const startMin = parseTimeMinutes(task.startTime);
+  if (startMin === null) return true;
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  return nowMin >= startMin;
+}
+
 function isPhoneFriendlyTask(task) {
   if (!task) return false;
   if (typeof task.phoneFriendly === "boolean") return task.phoneFriendly;
@@ -1905,7 +1920,9 @@ function buildWidget(state, offline) {
     return w;
   }
 
-  const today = localDateIso();
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const today = localDateIso(now);
   const dt = parseIsoLocal(today);
   const dateLabel = isSmall
     ? \`\${dt.getDate()} \${MONTHS_SHORT[dt.getMonth()]}\`
@@ -1915,8 +1932,29 @@ function buildWidget(state, offline) {
     (a.startTime || "99:99").localeCompare(b.startTime || "99:99")
   );
   const doneToday = allToday.filter((t) => t.done);
-  const phoneTodo = allToday.filter((t) => !t.done && isPhoneFriendlyTask(t));
+  const phoneTodo = allToday.filter((t) => isPhoneFriendlyTask(t) && isTaskVisibleNow(t, now));
+  const upcomingTimed = allToday
+    .filter((t) => !t.done && isPhoneFriendlyTask(t) && t.showAtStartTime)
+    .map((t) => ({ task: t, mins: parseTimeMinutes(t.startTime) }))
+    .filter((x) => x.mins !== null && x.mins > nowMin)
+    .sort((a, b) => a.mins - b.mins);
   const pcTodo = allToday.filter((t) => !t.done && !isPhoneFriendlyTask(t));
+
+  const fifteenMinLater = now.getTime() + 15 * 60 * 1000;
+  if (upcomingTimed.length > 0) {
+    const nextMin = upcomingTimed[0].mins;
+    const nextDt = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      Math.floor(nextMin / 60),
+      nextMin % 60,
+      0
+    );
+    w.refreshAfterDate = new Date(Math.min(nextDt.getTime(), fifteenMinLater));
+  } else {
+    w.refreshAfterDate = new Date(fifteenMinLater);
+  }
 
   const allTopics = (state.devopsWeeks || []).flatMap((wk) => wk.topics || []);
   const doneTopics = allTopics.filter((t) => t.done).length;
