@@ -330,11 +330,19 @@ async function saveStateNow(silent = false) {
     };
 
     let res = await doPut(stateSha);
-    // При 409 Conflict обновляем sha и повторяем 1 раз автоматически
+    // При 409 Conflict НИКОГДА не перезатираем облако старой вкладкой — подтягиваем свежую версию!
     if (res.status === 409) {
       const latest = await ghFetchContentsMeta(cfg, path);
-      stateSha = latest?.sha || null;
-      res = await doPut(stateSha);
+      const freshRemote = await ghFetchRawJson(cfg, path);
+      if (latest?.sha) stateSha = latest.sha;
+      if (freshRemote) {
+        state = normalizeState(freshRemote);
+        dirty = false;
+        localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: false, state }));
+        renderAll();
+      }
+      toast("🔄 В облаке была более новая версия — трекер обновлён, повтори последнее действие");
+      return;
     }
 
     if (!res.ok) {
