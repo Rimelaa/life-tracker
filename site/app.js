@@ -219,6 +219,8 @@ function normalizeState(s) {
   s.dailyLogs = Array.isArray(s.dailyLogs) ? s.dailyLogs : [];
   s.interviews = Array.isArray(s.interviews) ? s.interviews : [];
   s.readPostIds = Array.isArray(s.readPostIds) ? s.readPostIds : [];
+  s.activeCourses = Array.isArray(s.activeCourses) ? s.activeCourses : [];
+  s.aiChatHistory = Array.isArray(s.aiChatHistory) ? s.aiChatHistory : [];
   s.scheduledTasks = s.scheduledTasks && typeof s.scheduledTasks === "object" ? s.scheduledTasks : {};
   return s;
 }
@@ -384,9 +386,42 @@ async function triggerAiWorkflow() {
 
 /* ---------- SCHEDULE & TIME INTERVAL HELPERS ---------- */
 
+const PRIORITY_ORDER = { high: 0, focus: 1, normal: 2 };
+const PRIORITY_META = {
+  high: { badge: "🔥 Сделать первым", cls: "prio-high", rowCls: "prio-high-row", icon: "🔥" },
+  focus: { badge: "🎯 Больше внимания", cls: "prio-focus", rowCls: "prio-focus-row", icon: "🎯" },
+  normal: { badge: "", cls: "", rowCls: "", icon: "⚪" },
+};
+
+function getTaskPriority(task) {
+  if (!task) return "normal";
+  if (task.priority === "high" || task.priority === "focus" || task.priority === "normal") {
+    return task.priority;
+  }
+  const title = String(task.title || "");
+  if (task.fixedDate && !task.coursePostId) return "high";
+  if (/заявлен|экзамен|сочинен|дедлайн|собес|оффер|резюме|критичн|первым/i.test(title)) return "high";
+  if (/практика|лаба|тренажёр|killercoda|sadservers|dockerfile|docker-compose|terraform|ansible|kubernetes|helm|nginx|systemd|пайплайн|курс/i.test(title)) {
+    return "focus";
+  }
+  return "normal";
+}
+
+function cycleTaskPriority(current) {
+  if (current === "high") return "focus";
+  if (current === "focus") return "normal";
+  return "high";
+}
+
 function getTasksForDate(iso) {
   const arr = state.scheduledTasks?.[iso] || [];
-  return [...arr].sort((a, b) => (a.startTime || "99:99").localeCompare(b.startTime || "99:99"));
+  return [...arr].sort((a, b) => {
+    const aKey = a.allDay ? "00:00" : a.startTime || "99:99";
+    const bKey = b.allDay ? "00:00" : b.startTime || "99:99";
+    const cmp = aKey.localeCompare(bKey);
+    if (cmp !== 0) return cmp;
+    return PRIORITY_ORDER[getTaskPriority(a)] - PRIORITY_ORDER[getTaskPriority(b)];
+  });
 }
 
 function setTasksForDate(iso, arr) {
@@ -464,12 +499,14 @@ function renderAll() {
   renderDateNavigator();
   renderSelectedDaySchedule();
   renderSelectedDayHabitsAndLogs();
+  renderWeeklyCourses();
   renderSelectedDayPosts();
   renderDeadlines();
   renderPlan60Overview();
   renderDevops();
   renderSavebot();
   renderAiReviews();
+  renderAiChat();
   renderInterviews();
   renderSettings();
   updateSyncPill();
@@ -599,33 +636,44 @@ function renderSelectedDaySchedule() {
 
   box.innerHTML = visibleTasks
     .map((t) => {
-      const timeLabel =
-        t.startTime && t.endTime
-          ? `${t.startTime} – ${t.endTime}`
-          : t.startTime
-          ? `с ${t.startTime}`
-          : "В любое время";
+      const timeLabel = t.allDay
+        ? "🗓 Весь день"
+        : t.startTime && t.endTime
+        ? `${t.startTime} – ${t.endTime}`
+        : t.startTime
+        ? `с ${t.startTime}`
+        : "В любое время";
       const catClass = `cat-${t.category || "devops"}`;
       const isPhone = isPhoneFriendlyTask(t);
+      const prio = getTaskPriority(t);
+      const prioMeta = PRIORITY_META[prio];
+      const prioHtml = prioMeta.badge
+        ? `<span class="prio-badge ${prioMeta.cls}">${prioMeta.badge}</span>`
+        : "";
       const resHtml = t.resource
         ? t.url
-          ? `<a href="${escapeAttr(t.url)}" target="_blank" rel="noopener" class="tag" style="text-decoration:none;">🎓 ${escapeHtml(t.resource)} ↗</a>`
+          ? t.url.startsWith("lifecourse://")
+            ? `<a href="${escapeAttr(t.url)}" class="tag" style="text-decoration:none;" title="Открыть папку курса в Проводнике">📂 ${escapeHtml(t.resource)}</a>`
+            : `<a href="${escapeAttr(t.url)}" target="_blank" rel="noopener" class="tag" style="text-decoration:none;">🎓 ${escapeHtml(t.resource)} ↗</a>`
           : `<span class="tag">🎓 ${escapeHtml(t.resource)}</span>`
         : "";
-      return `<div class="task-row ${t.done ? "done" : ""}">
+      return `<div class="task-row ${t.done ? "done" : ""} ${t.allDay ? "all-day-task" : ""} ${!t.done ? prioMeta.rowCls : ""}">
         <label class="task-left">
           <input type="checkbox" ${t.done ? "checked" : ""} data-toggle-task="${escapeAttr(t.id)}" />
           <div>
             <div class="task-badges">
-              <span class="time-badge">${escapeHtml(timeLabel)}</span>
+              <span class="time-badge ${t.allDay ? "all-day" : ""}">${escapeHtml(timeLabel)}</span>
+              ${prioHtml}
               <span class="cat-badge ${catClass}">${escapeHtml(CAT_LABELS[t.category] || "Дело")}</span>
               ${isPhone ? `<span class="tag" title="Показывается на виджете iPhone">📱 С телефона</span>` : ""}
               ${resHtml}
             </div>
             <div class="task-text">${escapeHtml(t.title)}</div>
+            ${t.focusNote ? `<div class="task-focus-note">💡 ${escapeHtml(t.focusNote)}</div>` : ""}
           </div>
         </label>
         <div class="task-actions">
+          <button type="button" class="icon-btn" data-prio-task="${escapeAttr(t.id)}" title="Переключить приоритет: 🔥 Сделать первым → 🎯 Больше внимания → ⚪ Обычная">${prioMeta.icon}</button>
           <button type="button" class="icon-btn" data-phone-task="${escapeAttr(t.id)}" title="${isPhone ? "Убрать с виджета iPhone" : "Показать на виджете iPhone"}">📱</button>
           <button type="button" class="icon-btn" data-edit-task="${escapeAttr(t.id)}" title="Изменить время или текст">✏️</button>
           <button type="button" class="icon-btn" data-shift-task="${escapeAttr(t.id)}" title="Перенести на следующий день">→</button>
@@ -641,12 +689,34 @@ function renderSelectedDaySchedule() {
       const item = list.find((x) => x.id === cb.dataset.toggleTask);
       if (item) {
         item.done = cb.checked;
+        if (item.coursePostId) syncCourseProgressFromSchedule(item.coursePostId);
         markDirty();
         renderHeaderAndKpis();
         renderDateNavigator();
         renderSelectedDaySchedule();
+        renderWeeklyCourses();
         renderPlan60Overview();
       }
+    });
+  });
+
+  box.querySelectorAll("[data-prio-task]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const list = state.scheduledTasks[selectedDate] || [];
+      const item = list.find((x) => x.id === btn.dataset.prioTask);
+      if (!item) return;
+      const next = cycleTaskPriority(getTaskPriority(item));
+      item.priority = next;
+      markDirty();
+      renderSelectedDaySchedule();
+      renderPlan60Overview();
+      toast(
+        next === "high"
+          ? "🔥 Помечено: Сделать первым"
+          : next === "focus"
+          ? "🎯 Помечено: Уделить больше внимания"
+          : "⚪ Обычный приоритет"
+      );
     });
   });
 
@@ -764,15 +834,309 @@ const TOPIC_SYNONYMS = {
   life: ["привычк", "продуктивн", "фокус", "финанс", "переезд", "европ", "немецк", "испанск", "егэ", "сочинен"],
 };
 
+const COURSE_TAGS_FALLBACK = new Set([
+  "курс", "курсы", "видеокурс", "интенсив", "практикум", "буткамп", "архив",
+]);
+const COURSE_RE_FALLBACK = /(полный курс|бесплатный курс|видеокурс|программа\s+(?:учебного\s+)?курса|чему вы научитесь|курс\s+[«"']|курс\s+по\s+|курс\s+skillbox|курс\s+slurm|многотомный.*архив|7z-архив|\bbootcamp\b|\d+-недельн\w+.*курс|суммарный размер.*\d+[.,]?\d*\s*гб|\b\d+[.,]?\d*\s*гб\b)/i;
+
+function isCoursePost(post) {
+  if (!post) return false;
+  if (typeof post.isCourse === "boolean") return post.isCourse;
+  const tags = (post.tags || []).map((t) => String(t).toLowerCase().trim());
+  if (tags.some((t) => COURSE_TAGS_FALLBACK.has(t))) return true;
+  return COURSE_RE_FALLBACK.test(`${post.title || ""} ${post.summary || ""}`);
+}
+
+function formatShortDate(iso) {
+  if (!iso) return "";
+  const dt = parseIsoLocal(iso);
+  return `${dt.getDate()} ${MONTHS_SHORT[dt.getMonth()]}`;
+}
+
+function shortCourseTitle(title, maxLen = 84) {
+  const s = String(title || "").replace(/\s+/g, " ").trim();
+  return s.length <= maxLen ? s : s.slice(0, maxLen - 1).trim() + "…";
+}
+
+function mapPostCatToTaskCat(cat) {
+  if (cat === "career") return "career";
+  if (cat === "life") return "life";
+  return "devops";
+}
+
+function syncCourseProgressFromSchedule(postId) {
+  const course = (state.activeCourses || []).find((c) => c.postId === postId);
+  if (!course) return;
+  let doneCnt = 0;
+  for (const tasks of Object.values(state.scheduledTasks || {})) {
+    for (const t of tasks) {
+      if (t.coursePostId === postId && t.done) doneCnt++;
+    }
+  }
+  course.daysDone = Math.max(doneCnt, Math.min(course.daysDone || 0, course.totalDays || 7));
+  if (doneCnt > 0) course.daysDone = doneCnt;
+}
+
+function scheduleCourseForRange(course, rangeStartIso, daysCount, startDayNumber = 1) {
+  const total = Number(course.totalDays || daysCount || 7);
+  const taskCat = mapPostCatToTaskCat(course.category);
+  let added = 0;
+  for (let i = 0; i < daysCount; i++) {
+    const iso = addDaysIso(rangeStartIso, i);
+    const list = state.scheduledTasks[iso] || [];
+    if (!list.some((t) => t.coursePostId === course.postId)) {
+      const dayNum = startDayNumber + i;
+      list.push({
+        id: `course-${course.postId}-${iso}`,
+        startTime: "",
+        endTime: "",
+        allDay: true,
+        fixedDate: true,
+        coursePostId: course.postId,
+        title: `🎓 Курс (день ${dayNum}/${total}): ${shortCourseTitle(course.title, 82)}`,
+        category: taskCat,
+        resource: `Savebot #${course.postId}`,
+        url: course.url || "",
+        phoneFriendly: true,
+        done: false,
+      });
+      setTasksForDate(iso, list);
+      added++;
+    }
+  }
+  return added;
+}
+
+function removeFutureCourseTasks(postId, fromIso) {
+  for (const [iso, tasks] of Object.entries(state.scheduledTasks || {})) {
+    if (iso < fromIso) continue;
+    const kept = tasks.filter((t) => !(t.coursePostId === postId && !t.done));
+    if (kept.length !== tasks.length) {
+      setTasksForDate(iso, kept);
+    }
+  }
+}
+
+function pinCourseForWeek(post, scheduleAllDay = true) {
+  state.activeCourses = state.activeCourses || [];
+  let course = state.activeCourses.find((c) => c.postId === post.id);
+  const startIso = selectedDate || localDateIso();
+  if (!course) {
+    course = {
+      postId: post.id,
+      title: post.title || `Курс #${post.id}`,
+      url: post.url || "",
+      category: post.category || "devops",
+      tags: (post.tags || []).slice(0, 3),
+      startDate: startIso,
+      endDate: addDaysIso(startIso, 6),
+      daysDone: 0,
+      totalDays: 7,
+    };
+    state.activeCourses.unshift(course);
+  }
+  let added = 0;
+  if (scheduleAllDay) {
+    added = scheduleCourseForRange(course, course.startDate, course.totalDays || 7, 1);
+  }
+  markDirty();
+  renderAll();
+  if (scheduleAllDay) {
+    toast(
+      added > 0
+        ? `🎓 Курс закреплён на неделю (${formatShortDate(course.startDate)}–${formatShortDate(course.endDate)}) и добавлен как «Весь день» на ${added} дн.`
+        : `🎓 Курс уже закреплён на неделю в расписании!`
+    );
+  } else {
+    toast(`📌 Курс сохранён на неделю (${formatShortDate(course.startDate)}–${formatShortDate(course.endDate)})`);
+  }
+}
+
+function renderWeeklyCourses() {
+  const box = $("weekly-courses-list");
+  const hint = $("weekly-courses-hint");
+  if (!box) return;
+
+  const active = state.activeCourses || [];
+  const readSet = new Set(state.readPostIds || []);
+  const activeIds = new Set(active.map((c) => c.postId));
+  const today = localDateIso();
+  const curW = state.meta.currentDevopsWeek;
+
+  const allCoursePosts = (feed.posts || []).filter((p) => isCoursePost(p) && !readSet.has(p.id) && !activeIds.has(p.id));
+  const weekCourses = allCoursePosts.filter((p) => (p.weeks || []).includes(curW));
+  const suggested = (weekCourses.length >= 2 ? weekCourses : [...weekCourses, ...allCoursePosts])
+    .filter((p, idx, arr) => arr.findIndex((x) => x.id === p.id) === idx)
+    .slice(0, active.length > 0 ? 2 : 3);
+
+  if (hint) {
+    hint.textContent = active.length
+      ? `В работе на неделю: ${active.length} • Большие курсы идут фоном («Весь день») и не пропадают на следующий день`
+      : `Курсы из Savebot под Неделю ${curW} — закрепи на 7 дней, чтобы проходить по кусочкам без спешки`;
+  }
+
+  const parts = [];
+
+  if (active.length) {
+    parts.push(
+      active
+        .map((c) => {
+          const total = Math.max(1, Number(c.totalDays || 7));
+          const done = Math.min(total, Math.max(0, Number(c.daysDone || 0)));
+          const pct = Math.round((done / total) * 100);
+          const isExpired = c.endDate && today > c.endDate;
+          return `<div class="course-active-card ${isExpired ? "expired" : ""}">
+            <div class="row-between wrap" style="gap:6px;">
+              <strong style="font-size:0.86rem;">🎓 ${escapeHtml(c.title)}</strong>
+              ${
+                isExpired
+                  ? `<span class="pill pill-danger">Срок вышел</span>`
+                  : `<span class="pill pill-warn">${formatShortDate(c.startDate)} – ${formatShortDate(c.endDate)}</span>`
+              }
+            </div>
+            <div class="row-between" style="margin-top:6px;font-size:0.78rem;">
+              <span class="muted">Прогресс недели: ${done}/${total} дн. (${pct}%)</span>
+              ${c.url ? `<a href="${escapeAttr(c.url)}" target="_blank" rel="noopener">Открыть ↗</a>` : `<span class="muted">Savebot #${c.postId}</span>`}
+            </div>
+            <div class="progress-bar" style="margin-top:5px;"><div class="progress-fill" style="width:${pct}%"></div></div>
+            <div class="course-actions">
+              <button type="button" class="btn btn-sm btn-primary" data-course-step="${c.postId}">+1 день</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-course-schedule="${c.postId}" title="Поставить в план на 7 дней как задачу «Весь день»">🗓 В план (весь день)</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-course-extend="${c.postId}" title="Продлить курс ещё на 7 дней">+7 дн</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-course-done="${c.postId}">Завершил ✓</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-course-remove="${c.postId}" title="Убрать из активных">✕</button>
+            </div>
+          </div>`;
+        })
+        .join("")
+    );
+  }
+
+  if (suggested.length) {
+    parts.push(
+      `<div class="muted" style="font-size:0.78rem;margin-top:${active.length ? "4px" : "0"};">
+        Подборка курсов из Savebot на Неделю ${curW}:
+      </div>` +
+        suggested
+          .map(
+            (p) => `<div class="log-card">
+              <strong style="font-size:0.85rem;display:block;">${p.isNew ? "✨ " : ""}🎓 ${escapeHtml(p.title)}</strong>
+              <div class="row-between wrap" style="margin-top:6px;">
+                <div class="tags-row">
+                  <span class="tag tag-course">Курс</span>
+                  ${(p.tags || []).slice(0, 2).map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("")}
+                </div>
+                <div class="row-gap wrap">
+                  ${p.url ? `<a href="${escapeAttr(p.url)}" target="_blank" rel="noopener" style="font-size:0.8rem;">Открыть ↗</a>` : ""}
+                  <button type="button" class="btn btn-sm btn-primary" data-pin-course-sched="${p.id}" title="Сохранить на неделю и поставить «Весь день» на 7 дней">🗓 На неделю (весь день)</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-pin-course-only="${p.id}" title="Просто закрепить на неделю без добавления в расписание">📌 Закрепить</button>
+                </div>
+              </div>
+            </div>`
+          )
+          .join("")
+    );
+  }
+
+  if (!parts.length) {
+    box.innerHTML = `<p class="muted">Все курсы Savebot уже пройдены или база пуста.</p>`;
+    return;
+  }
+
+  box.innerHTML = parts.join("");
+
+  box.querySelectorAll("[data-pin-course-sched]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const post = (feed.posts || []).find((p) => p.id === Number(btn.dataset.pinCourseSched));
+      if (post) pinCourseForWeek(post, true);
+    });
+  });
+
+  box.querySelectorAll("[data-pin-course-only]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const post = (feed.posts || []).find((p) => p.id === Number(btn.dataset.pinCourseOnly));
+      if (post) pinCourseForWeek(post, false);
+    });
+  });
+
+  box.querySelectorAll("[data-course-step]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = Number(btn.dataset.courseStep);
+      const c = (state.activeCourses || []).find((x) => x.postId === pid);
+      if (!c) return;
+      c.daysDone = Math.min(Number(c.totalDays || 7), Number(c.daysDone || 0) + 1);
+      // Если на выбранный день есть задача этого курса — тоже отметим её выполненной
+      const dayTask = (state.scheduledTasks[selectedDate] || []).find((t) => t.coursePostId === pid && !t.done);
+      if (dayTask) dayTask.done = true;
+      markDirty();
+      renderAll();
+      toast(`Прогресс курса: ${c.daysDone}/${c.totalDays || 7} дн.`);
+    });
+  });
+
+  box.querySelectorAll("[data-course-schedule]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = Number(btn.dataset.courseSchedule);
+      const c = (state.activeCourses || []).find((x) => x.postId === pid);
+      if (!c) return;
+      const added = scheduleCourseForRange(c, c.startDate || selectedDate, c.totalDays || 7, 1);
+      markDirty();
+      renderAll();
+      toast(added > 0 ? `🗓 Курс поставлен «Весь день» на ${added} дн.` : "Курс уже стоит в расписании на все дни недели!");
+    });
+  });
+
+  box.querySelectorAll("[data-course-extend]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = Number(btn.dataset.courseExtend);
+      const c = (state.activeCourses || []).find((x) => x.postId === pid);
+      if (!c) return;
+      const prevTotal = Number(c.totalDays || 7);
+      const nextStart = addDaysIso(c.endDate || selectedDate, 1);
+      c.endDate = addDaysIso(nextStart, 6);
+      c.totalDays = prevTotal + 7;
+      const added = scheduleCourseForRange(c, nextStart, 7, prevTotal + 1);
+      markDirty();
+      renderAll();
+      toast(`Курс продлён ещё на неделю (до ${formatShortDate(c.endDate)}, +${added} дн. в план)`);
+    });
+  });
+
+  box.querySelectorAll("[data-course-done]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = Number(btn.dataset.courseDone);
+      if (!state.readPostIds.includes(pid)) state.readPostIds.push(pid);
+      state.activeCourses = (state.activeCourses || []).filter((x) => x.postId !== pid);
+      removeFutureCourseTasks(pid, addDaysIso(selectedDate, 1));
+      markDirty();
+      renderAll();
+      toast("🎉 Курс завершён и отмечен изученным!");
+    });
+  });
+
+  box.querySelectorAll("[data-course-remove]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = Number(btn.dataset.courseRemove);
+      state.activeCourses = (state.activeCourses || []).filter((x) => x.postId !== pid);
+      removeFutureCourseTasks(pid, selectedDate);
+      markDirty();
+      renderAll();
+      toast("Курс убран из активной недели");
+    });
+  });
+}
+
 function renderSelectedDayPosts() {
   const box = $("today-posts-list");
   const hint = $("today-posts-hint");
-  const posts = feed.posts || [];
-  if (!posts.length) {
+  const allPosts = feed.posts || [];
+  if (!allPosts.length) {
     box.innerHTML = `<p class="muted">База постов пуста. Запусти F:\\life-tracker-vault\\sync.bat на ПК.</p>`;
     return;
   }
 
+  // В блок «на этот день» попадают только короткие посты/статьи/шпаргалки (большие курсы — в блоке «Курсы на неделю»)
+  const posts = allPosts.filter((p) => !isCoursePost(p));
   const readSet = new Set(state.readPostIds || []);
   const unread = posts.filter((p) => !readSet.has(p.id));
   const pool = unread.length >= 5 ? unread : posts;
@@ -892,10 +1256,14 @@ function renderPlan60Overview() {
         <div class="stack-sm">
           ${tasks
             .map(
-              (t) => `<div class="muted" style="font-size:0.84rem;${t.done ? "text-decoration:line-through;" : ""}">
-                <code>${escapeHtml(t.startTime ? `${t.startTime}–${t.endTime || ""}` : "•")}</code>
-                ${escapeHtml(t.title)}
-              </div>`
+              (t) => {
+                const p = getTaskPriority(t);
+                const pIcon = p === "high" ? "🔥 " : p === "focus" ? "🎯 " : "";
+                return `<div class="muted" style="font-size:0.84rem;${t.done ? "text-decoration:line-through;" : ""}">
+                <code>${escapeHtml(t.allDay ? "Весь день" : t.startTime ? `${t.startTime}–${t.endTime || ""}` : "•")}</code>
+                ${pIcon}${escapeHtml(t.title)}
+              </div>`;
+              }
             )
             .join("")}
         </div>
@@ -1038,10 +1406,13 @@ function renderSavebot() {
     : "Запусти F:\\life-tracker-vault\\sync.bat на ПК, чтобы обновить посты из Savebot";
 
   const readSet = new Set(state.readPostIds || []);
+  const activeCourseIds = new Set((state.activeCourses || []).map((c) => c.postId));
   let list = feed.posts || [];
 
   if (currentFilter === "current-week") list = list.filter((p) => (p.weeks || []).includes(curW));
   else if (currentFilter === "new") list = list.filter((p) => p.isNew);
+  else if (currentFilter === "courses") list = list.filter((p) => isCoursePost(p));
+  else if (currentFilter === "quick") list = list.filter((p) => !isCoursePost(p));
   else if (currentFilter === "devops") list = list.filter((p) => p.category === "devops");
   else if (currentFilter === "career") list = list.filter((p) => p.category === "career");
   else if (currentFilter === "ai") list = list.filter((p) => p.category === "ai");
@@ -1068,25 +1439,45 @@ function renderSavebot() {
     .slice(0, 80)
     .map((p) => {
       const isRead = readSet.has(p.id);
+      const isCourse = isCoursePost(p);
+      const isActiveCourse = activeCourseIds.has(p.id);
       return `<article class="post-card ${isRead ? "read" : ""}">
         <div>
-          <div class="post-title">${p.isNew ? "✨ " : ""}${escapeHtml(p.title)}</div>
+          <div class="post-title">${p.isNew ? "✨ " : ""}${isCourse ? "🎓 " : ""}${escapeHtml(p.title)}</div>
           <p class="post-summary" style="margin:6px 0 8px;">${escapeHtml(p.summary)}</p>
           <div class="tags-row">
+            ${isCourse ? `<span class="tag tag-course">Курс (на неделю)</span>` : ""}
             ${p.isNew ? `<span class="tag" style="color:#6ee7b7;border-color:rgba(16,185,129,.4);">Новое</span>` : ""}
             ${(p.weeks || []).map((w) => `<span class="tag">Нед ${w}</span>`).join("")}
             ${(p.tags || []).slice(0, 4).map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("")}
           </div>
         </div>
-        <div class="row-between">
+        <div class="row-between wrap">
           ${p.url ? `<a href="${escapeAttr(p.url)}" target="_blank" rel="noopener">Открыть ссылку ↗</a>` : `<span class="muted">Savebot #${p.id}</span>`}
-          <button type="button" class="btn btn-sm ${isRead ? "btn-ghost" : "btn-primary"}" data-read-post="${p.id}">
-            ${isRead ? "Изучено ✓" : "Отметить изученным"}
-          </button>
+          <div class="row-gap wrap">
+            ${
+              isCourse
+                ? `<button type="button" class="btn btn-sm ${isActiveCourse ? "btn-ghost" : "btn-primary"}" data-savebot-week-course="${p.id}">
+                    ${isActiveCourse ? "📌 На неделе ✓" : "🗓 На неделю (весь день)"}
+                  </button>`
+                : ""
+            }
+            <button type="button" class="btn btn-sm ${isRead ? "btn-ghost" : isCourse ? "btn-ghost" : "btn-primary"}" data-read-post="${p.id}">
+              ${isRead ? "Изучено ✓" : "Отметить изученным"}
+            </button>
+          </div>
         </div>
       </article>`;
     })
     .join("");
+
+  box.querySelectorAll("button[data-savebot-week-course]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pid = Number(btn.dataset.savebotWeekCourse);
+      const post = (feed.posts || []).find((x) => x.id === pid);
+      if (post) pinCourseForWeek(post, true);
+    });
+  });
 
   box.querySelectorAll("button[data-read-post]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1098,6 +1489,7 @@ function renderSavebot() {
       }
       markDirty();
       renderSavebot();
+      renderWeeklyCourses();
       renderSelectedDayPosts();
     });
   });
@@ -1230,11 +1622,442 @@ function renderSettings() {
   $("gh-repo").value = cfg.repo || "life-tracker-vault";
   $("gh-branch").value = cfg.branch || "main";
   $("gh-token").value = cfg.token || "";
+  if ($("ai-gemini-key")) $("ai-gemini-key").value = cfg.geminiKey || "";
   $("gh-autosave").checked = cfg.autoSave !== false;
 
   $("cfg-saved-eur").value = state.meta.savedEur || 0;
   $("cfg-target-eur").value = state.meta.targetSavedEur || 9000;
   $("cfg-language").value = state.meta.selectedLanguage || "Выберу в январе (DE / ES)";
+}
+
+/* ---------- EVENING AI CHAT (LIGHTEST MODEL + PLAN ADJUSTMENT) ---------- */
+
+const LIGHT_GEMINI_MODEL = "gemini-2.5-flash-lite";
+let chatSending = false;
+
+function extractJsonFromAi(raw) {
+  const text = String(raw || "").trim();
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : text;
+  const match = candidate.match(/\{[\s\S]*\}/);
+  if (!match) {
+    return { reply: text || "Не удалось разобрать ответ ИИ.", planChanges: [] };
+  }
+  try {
+    const parsed = JSON.parse(match[0]);
+    return {
+      reply: String(parsed.reply || text),
+      factOfDay: parsed.factOfDay ? String(parsed.factOfDay) : "",
+      habits: parsed.habits && typeof parsed.habits === "object" ? parsed.habits : null,
+      planChanges: Array.isArray(parsed.planChanges) ? parsed.planChanges : [],
+    };
+  } catch {
+    return { reply: text, planChanges: [] };
+  }
+}
+
+function buildAiChatPrompt(userText) {
+  const curW = state.meta.currentDevopsWeek || 1;
+  const weekObj = (state.devopsWeeks || []).find((w) => w.week === curW) || {};
+  const pendingTopics = (weekObj.topics || []).filter((t) => !t.done).map((t) => t.text);
+
+  const scheduleWindow = {};
+  for (let offset = 0; offset <= 7; offset++) {
+    const iso = addDaysIso(selectedDate, offset);
+    const tasks = getTasksForDate(iso).map((t) => ({
+      id: t.id,
+      time: t.allDay ? "Весь день" : t.startTime ? `${t.startTime}-${t.endTime || ""}` : "",
+      title: t.title,
+      cat: t.category || "devops",
+      prio: getTaskPriority(t),
+      done: !!t.done,
+      fixed: !!t.fixedDate,
+    }));
+    scheduleWindow[iso] = tasks;
+  }
+
+  const activeCourses = (state.activeCourses || []).map((c) => ({
+    title: c.title,
+    until: c.endDate,
+    progress: `${c.daysDone || 0}/${c.totalDays || 7}`,
+  }));
+
+  const recentMsgs = (state.aiChatHistory || []).slice(-4).map((m) => ({
+    role: m.role,
+    text: String(m.text || "").slice(0, 260),
+  }));
+
+  return `Ты — персональный ИИ-коуч в трекере. Пользователь вечером пишет, что сделал за день и как себя чувствует.
+Твоя задача: коротко поддержать/разобрать день, и при необходимости скорректировать его план на сегодня (${selectedDate}) и ближайшие 7 дней, расставив приоритеты:
+- priority="high" (🔥 Сделать первым — главная задача дня, делается первой на свежую голову)
+- priority="focus" (🎯 Больше внимания — сложная практика/лаба/курс, где нужно больше времени и фокуса)
+- priority="normal" (обычная/лёгкая задача)
+
+ПРАВИЛА ГРАФИКА:
+- Будни (Пн–Пт): свободное окно до 17:00 (оптимум 2–2.5 ч фокуса, вечером курьерка и отдых).
+- Выходные (Сб–Вс): курьерка 09:00–16:00, нагрузка минимальная (Вс — без зубрёжки).
+- НИКОГДА не удаляй и не двигай задачи с "fixed": true (экзамены, дедлайны, закреплённые курсы).
+- Если пользователь говорит, что сделал задачу — верни action "mark_done".
+- Если не успел или устал — мягко перенеси на завтра/ближайший будний день ("move") и разгрузи.
+- Если просит расставить приоритеты — верни "set_priority" с коротким focusNote (до 70 символов).
+
+КОНТЕКСТ:
+- Выбранная дата (сегодня): ${selectedDate} (${formatHumanDate(selectedDate)})
+- Текущая неделя DevOps: Неделя ${curW} — ${weekObj.title || ""}
+- Нерешённые темы недели: ${JSON.stringify(pendingTopics)}
+- Активные курсы на неделю: ${JSON.stringify(activeCourses)}
+- План на 8 дней (сегодня + 7 дней): ${JSON.stringify(scheduleWindow)}
+- Недавний контекст чата: ${JSON.stringify(recentMsgs)}
+
+СООБЩЕНИЕ ПОЛЬЗОВАТЕЛЯ:
+${userText}
+
+Верни СТРОГО валидный JSON без markdown и лишнего текста:
+{
+  "reply": "Живой, конкретный и краткий ответ (2–4 предложения) с разбором дня и объяснением правок",
+  "factOfDay": "Короткий факт дня (1 предложение) если пользователь описал, что сделал сегодня, иначе пустая строка",
+  "habits": { "devops": false, "jobs": false, "ege": false },
+  "planChanges": [
+    {
+      "action": "mark_done | move | set_priority | update | add | remove",
+      "date": "YYYY-MM-DD",
+      "fromDate": "YYYY-MM-DD (только для move)",
+      "toDate": "YYYY-MM-DD (только для move)",
+      "taskId": "существующий id задачи (для mark_done/move/set_priority/update/remove)",
+      "title": "название задачи (для add или update)",
+      "startTime": "11:00",
+      "endTime": "12:15",
+      "allDay": false,
+      "category": "devops | ege | career | life",
+      "priority": "high | focus | normal",
+      "focusNote": "короткая подсказка, почему это важно или чему уделить внимание",
+      "phoneFriendly": true,
+      "reason": "короткая причина правки"
+    }
+  ]
+}`;
+}
+
+async function callLightAiModel(prompt) {
+  const cfg = getAuthCfg();
+
+  // 1. Локально на ПК (127.0.0.1:8080) — используем agy с самой лёгкой моделью без ключей
+  if (isLocalhost()) {
+    const res = await fetch("/local-vault/ai-chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return { provider: data.provider || "agy (gemini-4-hydrogen-low)", raw: data.raw || "" };
+  }
+
+  // 2. Если задан Gemini API Key в Настройках — вызываем самую лёгкую модель gemini-2.5-flash-lite (работает и на iPhone!)
+  if (cfg.geminiKey) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${LIGHT_GEMINI_MODEL}:generateContent?key=${encodeURIComponent(cfg.geminiKey)}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.35,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Gemini API HTTP ${res.status}`);
+    }
+    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    return { provider: LIGHT_GEMINI_MODEL, raw };
+  }
+
+  // 3. Пробуем локальный agy-мост на ПК (если открыт сайт на GitHub Pages, но запущен serve_local.bat)
+  try {
+    const res = await fetch("http://127.0.0.1:8080/local-vault/ai-chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok) {
+      return { provider: data.provider || "agy (gemini-4-hydrogen-low)", raw: data.raw || "" };
+    }
+  } catch {}
+
+  throw new Error(
+    "Нет подключения к ИИ: на ПК запусти F:\\life-tracker\\serve_local.bat (работает через agy без ключей), либо вставь бесплатный Gemini API Key в Настройках (для работы с iPhone)."
+  );
+}
+
+function describePlanChange(ch) {
+  const act = ch.action;
+  if (act === "mark_done") return `✅ Отметить выполненным (${ch.date || selectedDate})${ch.reason ? ` — ${ch.reason}` : ""}`;
+  if (act === "move") return `➡️ Перенести ${ch.fromDate || "?"} → ${ch.toDate || "?"}${ch.startTime ? ` (${ch.startTime})` : ""}${ch.reason ? ` — ${ch.reason}` : ""}`;
+  if (act === "set_priority") {
+    const pTxt = ch.priority === "high" ? "🔥 Сделать первым" : ch.priority === "focus" ? "🎯 Больше внимания" : "⚪ Обычная";
+    return `${pTxt} (${ch.date || selectedDate})${ch.focusNote ? `: ${ch.focusNote}` : ch.reason ? ` — ${ch.reason}` : ""}`;
+  }
+  if (act === "add") return `➕ Добавить на ${ch.date || selectedDate}: «${ch.title || "Задача"}»${ch.priority === "high" ? " 🔥" : ch.priority === "focus" ? " 🎯" : ""}`;
+  if (act === "update") return `✏️ Обновить на ${ch.date || selectedDate}: «${ch.title || ch.focusNote || "задачу"}»`;
+  if (act === "remove") return `🗑️ Убрать задачу на ${ch.date || selectedDate}${ch.reason ? ` — ${ch.reason}` : ""}`;
+  return `• ${act}`;
+}
+
+function applyAiPlanChanges(msg) {
+  if (!msg || msg.applied) return 0;
+  let appliedCount = 0;
+
+  for (const ch of msg.planChanges || []) {
+    const act = ch.action;
+    if (act === "mark_done") {
+      const dt = ch.date || selectedDate;
+      const list = state.scheduledTasks[dt] || [];
+      const item = list.find((x) => x.id === ch.taskId) || (ch.title ? list.find((x) => x.title.toLowerCase().includes(String(ch.title).toLowerCase().slice(0, 18))) : null);
+      if (item && !item.done) {
+        item.done = true;
+        if (item.coursePostId) syncCourseProgressFromSchedule(item.coursePostId);
+        appliedCount++;
+      }
+    } else if (act === "move") {
+      const from = ch.fromDate || ch.date || selectedDate;
+      const to = ch.toDate;
+      if (!to || from === to) continue;
+      const fromList = state.scheduledTasks[from] || [];
+      const idx = fromList.findIndex((x) => x.id === ch.taskId && !x.fixedDate);
+      if (idx >= 0) {
+        const [moved] = fromList.splice(idx, 1);
+        setTasksForDate(from, fromList);
+        if (ch.startTime !== undefined) moved.startTime = ch.startTime;
+        if (ch.endTime !== undefined) moved.endTime = ch.endTime;
+        if (ch.priority) moved.priority = ch.priority;
+        if (ch.focusNote) moved.focusNote = ch.focusNote;
+        const toList = state.scheduledTasks[to] || [];
+        toList.push(moved);
+        setTasksForDate(to, toList);
+        appliedCount++;
+      }
+    } else if (act === "set_priority") {
+      const dt = ch.date || selectedDate;
+      const list = state.scheduledTasks[dt] || [];
+      const item = list.find((x) => x.id === ch.taskId);
+      if (item) {
+        if (ch.priority === "high" || ch.priority === "focus" || ch.priority === "normal") {
+          item.priority = ch.priority;
+        }
+        if (ch.focusNote) item.focusNote = ch.focusNote;
+        appliedCount++;
+      }
+    } else if (act === "update") {
+      const dt = ch.date || selectedDate;
+      const list = state.scheduledTasks[dt] || [];
+      const item = list.find((x) => x.id === ch.taskId);
+      if (item) {
+        if (ch.title) item.title = ch.title;
+        if (ch.startTime !== undefined) item.startTime = ch.startTime;
+        if (ch.endTime !== undefined) item.endTime = ch.endTime;
+        if (ch.priority) item.priority = ch.priority;
+        if (ch.focusNote) item.focusNote = ch.focusNote;
+        appliedCount++;
+      }
+    } else if (act === "add") {
+      const dt = ch.date || addDaysIso(selectedDate, 1);
+      const title = String(ch.title || "").trim();
+      if (!title) continue;
+      const list = state.scheduledTasks[dt] || [];
+      if (!list.some((x) => x.title.toLowerCase() === title.toLowerCase())) {
+        list.push({
+          id: "ai-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+          startTime: ch.allDay ? "" : ch.startTime || "11:00",
+          endTime: ch.allDay ? "" : ch.endTime || "12:00",
+          allDay: !!ch.allDay,
+          title,
+          category: ch.category || "devops",
+          priority: ch.priority || "focus",
+          focusNote: ch.focusNote || "",
+          phoneFriendly: typeof ch.phoneFriendly === "boolean" ? ch.phoneFriendly : isPhoneFriendlyTask({ title }),
+          done: false,
+        });
+        setTasksForDate(dt, list);
+        appliedCount++;
+      }
+    } else if (act === "remove") {
+      const dt = ch.date || selectedDate;
+      const list = state.scheduledTasks[dt] || [];
+      const kept = list.filter((x) => !(x.id === ch.taskId && !x.fixedDate && !x.done));
+      if (kept.length !== list.length) {
+        setTasksForDate(dt, kept);
+        appliedCount++;
+      }
+    }
+  }
+
+  if (msg.factOfDay || msg.habits) {
+    state.dailyLogs = state.dailyLogs || [];
+    const dt = msg.date || selectedDate;
+    const idx = state.dailyLogs.findIndex((l) => l.date === dt);
+    const prev = idx >= 0 ? state.dailyLogs[idx] : { date: dt, habits: { devops: false, jobs: false, ege: false }, fact: "" };
+    const updated = {
+      date: dt,
+      habits: {
+        devops: !!(msg.habits?.devops || prev.habits?.devops),
+        jobs: !!(msg.habits?.jobs || prev.habits?.jobs),
+        ege: !!(msg.habits?.ege || prev.habits?.ege),
+      },
+      fact: msg.factOfDay || prev.fact || "",
+    };
+    if (idx >= 0) state.dailyLogs[idx] = updated;
+    else state.dailyLogs.push(updated);
+    appliedCount++;
+  }
+
+  msg.applied = true;
+  markDirty();
+  renderAll();
+  toast(appliedCount > 0 ? `✅ План обновлён! Применено правок: ${appliedCount}` : "Изменений в задачах не потребовалось.");
+  return appliedCount;
+}
+
+function renderAiChat() {
+  const box = $("ai-chat-messages");
+  const pill = $("ai-chat-model-pill");
+  if (!box) return;
+
+  const cfg = getAuthCfg();
+  if (pill) {
+    if (isLocalhost()) {
+      pill.textContent = "⚡ agy • gemini-4-hydrogen-low";
+      pill.className = "pill pill-ok";
+    } else if (cfg.geminiKey) {
+      pill.textContent = `⚡ ${LIGHT_GEMINI_MODEL}`;
+      pill.className = "pill pill-ok";
+    } else {
+      pill.textContent = "⚡ Локальный agy / Gemini API";
+      pill.className = "pill pill-muted";
+    }
+  }
+
+  const history = state.aiChatHistory || [];
+  if (!history.length) {
+    box.innerHTML = `<div class="chat-bubble chat-bubble-ai">
+      <div class="chat-meta">ИИ-коуч • лёгкая модель</div>
+      Привет! Напиши вечером, что успел сделать за <strong>${escapeHtml(selectedDate)}</strong>, где застрял и сколько осталось сил. Я разберу день, обновлю расписание на ближайшие дни и расставлю пометки <strong>🔥 Сделать первым</strong> и <strong>🎯 Больше внимания</strong>.
+    </div>`;
+    return;
+  }
+
+  box.innerHTML = history
+    .map((m) => {
+      if (m.role === "user") {
+        return `<div class="chat-bubble chat-bubble-user">
+          <div class="chat-meta">Ты • ${escapeHtml(m.time || "")}</div>
+          ${escapeHtml(m.text)}
+        </div>`;
+      }
+      const hasChanges = (m.planChanges && m.planChanges.length > 0) || !!m.factOfDay;
+      return `<div class="chat-bubble chat-bubble-ai">
+        <div class="chat-meta">ИИ (${escapeHtml(m.provider || "light")}) • ${escapeHtml(m.time || "")}</div>
+        <div>${escapeHtml(m.text)}</div>
+        ${
+          hasChanges
+            ? `<div class="chat-changes-box">
+                <strong style="font-size:0.8rem;">Предложенные правки плана:</strong>
+                ${m.factOfDay ? `<div class="chat-change-item">💡 Факт дня: ${escapeHtml(m.factOfDay)}</div>` : ""}
+                ${(m.planChanges || []).map((ch) => `<div class="chat-change-item">${escapeHtml(describePlanChange(ch))}</div>`).join("")}
+                <div style="margin-top:4px;">
+                  ${
+                    m.applied
+                      ? `<span class="pill pill-ok">✓ Применено к плану</span>`
+                      : `<button type="button" class="btn btn-sm btn-primary" data-apply-chat-msg="${escapeAttr(m.id)}">✅ Применить правки к плану</button>`
+                  }
+                </div>
+              </div>`
+            : ""
+        }
+      </div>`;
+    })
+    .join("");
+
+  box.scrollTop = box.scrollHeight;
+
+  box.querySelectorAll("[data-apply-chat-msg]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const msg = (state.aiChatHistory || []).find((x) => x.id === btn.dataset.applyChatMsg);
+      if (msg) applyAiPlanChanges(msg);
+    });
+  });
+}
+
+async function sendAiChatMessage(text) {
+  if (chatSending || !text.trim()) return;
+  chatSending = true;
+  const sendBtn = $("btn-send-chat");
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.textContent = "Думаю…";
+  }
+
+  const nowStr = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  state.aiChatHistory = state.aiChatHistory || [];
+  state.aiChatHistory.push({
+    id: "u-" + Date.now(),
+    role: "user",
+    date: selectedDate,
+    time: nowStr,
+    text: text.trim(),
+  });
+  state.aiChatHistory = state.aiChatHistory.slice(-30);
+  renderAiChat();
+
+  try {
+    const prompt = buildAiChatPrompt(text.trim());
+    const { provider, raw } = await callLightAiModel(prompt);
+    const parsed = extractJsonFromAi(raw);
+    const aiMsg = {
+      id: "a-" + Date.now(),
+      role: "ai",
+      date: selectedDate,
+      time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }),
+      provider,
+      text: parsed.reply,
+      factOfDay: parsed.factOfDay || "",
+      habits: parsed.habits || null,
+      planChanges: parsed.planChanges || [],
+      applied: false,
+    };
+    state.aiChatHistory.push(aiMsg);
+    state.aiChatHistory = state.aiChatHistory.slice(-30);
+
+    const autoApply = $("ai-chat-autoapply")?.checked;
+    if (autoApply && ((aiMsg.planChanges && aiMsg.planChanges.length > 0) || aiMsg.factOfDay)) {
+      applyAiPlanChanges(aiMsg);
+    } else {
+      markDirty();
+      renderAiChat();
+    }
+  } catch (e) {
+    state.aiChatHistory.push({
+      id: "err-" + Date.now(),
+      role: "ai",
+      date: selectedDate,
+      time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }),
+      provider: "system",
+      text: "⚠️ " + e.message,
+      planChanges: [],
+      applied: true,
+    });
+    renderAiChat();
+    toast("Ошибка ИИ-чата: " + e.message);
+  } finally {
+    chatSending = false;
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.textContent = "Отправить ИИ →";
+    }
+  }
 }
 
 /* ---------- UI EVENTS ---------- */
@@ -1505,9 +2328,10 @@ $("form-add-task").addEventListener("submit", (e) => {
   const startTime = $("task-start").value.trim();
   const endTime = $("task-end").value.trim();
   const category = $("task-cat").value;
+  const prioVal = $("task-priority") ? $("task-priority").value : "auto";
 
   const list = state.scheduledTasks[selectedDate] || [];
-  list.push({
+  const newTask = {
     id: "t-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
     startTime,
     endTime,
@@ -1515,9 +2339,12 @@ $("form-add-task").addEventListener("submit", (e) => {
     category,
     phoneFriendly: $("task-phone").checked,
     done: false,
-  });
+  };
+  if (prioVal !== "auto") newTask.priority = prioVal;
+  list.push(newTask);
   setTasksForDate(selectedDate, list);
   $("task-title").value = "";
+  if ($("task-priority")) $("task-priority").value = "auto";
   taskPhoneManual = false;
   $("task-phone").checked = true;
   markDirty();
@@ -1623,12 +2450,55 @@ $("btn-add-interview").addEventListener("click", () => {
   toast("Добавлено в воронку");
 });
 
+$("btn-open-evening-chat")?.addEventListener("click", () => {
+  switchTab("chat");
+  $("ai-chat-input")?.focus();
+});
+
+$("form-ai-chat")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const inp = $("ai-chat-input");
+  const txt = inp?.value.trim() || "";
+  if (!txt) return;
+  inp.value = "";
+  sendAiChatMessage(txt);
+});
+
+$("ai-chat-input")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    $("form-ai-chat")?.requestSubmit();
+  }
+});
+
+$("ai-chat-quick-prompts")?.querySelectorAll("[data-quick-prompt]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const inp = $("ai-chat-input");
+    if (!inp) return;
+    const p = btn.dataset.quickPrompt || "";
+    if (p.endsWith(": ")) {
+      inp.value = p;
+      inp.focus();
+    } else {
+      sendAiChatMessage(p);
+    }
+  });
+});
+
+$("btn-clear-chat")?.addEventListener("click", () => {
+  if (!confirm("Очистить историю вечернего ИИ-чата?")) return;
+  state.aiChatHistory = [];
+  markDirty();
+  renderAiChat();
+});
+
 $("btn-save-gh-cfg").addEventListener("click", async () => {
   const cfg = {
     owner: $("gh-owner").value.trim(),
     repo: $("gh-repo").value.trim(),
     branch: $("gh-branch").value.trim() || "main",
     token: $("gh-token").value.trim(),
+    geminiKey: $("ai-gemini-key") ? $("ai-gemini-key").value.trim() : "",
     autoSave: $("gh-autosave").checked,
   };
   setAuthCfg(cfg);
@@ -1848,7 +2718,8 @@ function addFeaturedTaskCard(parent, task, isSmall) {
 
   card.addSpacer(5);
 
-  const titleTxt = card.addText(task.title);
+  const prioPrefix = task.priority === "high" ? "🔥 " : task.priority === "focus" ? "🎯 " : "";
+  const titleTxt = card.addText(prioPrefix + task.title);
   titleTxt.font = Font.mediumSystemFont(isSmall ? 11.5 : 12.5);
   titleTxt.textColor = new Color("#f8fafc");
   titleTxt.lineLimit = 4;
@@ -1886,7 +2757,8 @@ function addCompactTaskCard(parent, task, lineLimit) {
     tm.lineLimit = 1;
   }
 
-  const txt = card.addText(task.title);
+  const prioPrefix = task.priority === "high" ? "🔥 " : task.priority === "focus" ? "🎯 " : "";
+  const txt = card.addText(prioPrefix + task.title);
   txt.font = Font.mediumSystemFont(11.5);
   txt.textColor = new Color("#f1f5f9");
   txt.lineLimit = lineLimit;
