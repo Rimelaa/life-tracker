@@ -3077,6 +3077,22 @@ document.querySelectorAll("[data-download-widget]").forEach((btn) => {
   });
 });
 
+// Открытие локальных папок курсов (lifecourse://) через скрытый iframe,
+// чтобы браузер (Opera GX / Chrome) не закрывал и не уводил вкладку трекера.
+document.addEventListener("click", (e) => {
+  const link = e.target.closest('a[href^="lifecourse://"]');
+  if (!link) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const uri = link.getAttribute("href");
+  if (!uri) return;
+  const iframe = document.createElement("iframe");
+  iframe.style.display = "none";
+  iframe.src = uri;
+  document.body.appendChild(iframe);
+  setTimeout(() => iframe.remove(), 1500);
+});
+
 window.addEventListener("beforeunload", (e) => {
   if (dirty) {
     e.preventDefault();
