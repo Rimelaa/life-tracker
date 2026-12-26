@@ -221,7 +221,7 @@ function normalizeState(s) {
   s.meta = s.meta || {
     goalDate: "2027-09-01",
     savedEur: 0,
-    targetSavedEur: 9000,
+    targetSavedEur: 10000,
     selectedLanguage: "Выберу в январе (DE / ES)",
     currentDevopsWeek: 1,
   };
@@ -357,10 +357,9 @@ async function saveStateNow(silent = false) {
     // При 409 Conflict НИКОГДА не перезатираем облако старой вкладкой — подтягиваем свежую версию!
     if (res.status === 409) {
       const latest = await ghFetchContentsMeta(cfg, path);
-      const freshRemote = await ghFetchRawJson(cfg, path);
       if (latest?.sha) stateSha = latest.sha;
-      if (freshRemote) {
-        state = normalizeState(freshRemote);
+      if (latest?.json) {
+        state = normalizeState(latest.json);
         dirty = false;
         localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: false, state }));
         renderAll();
@@ -398,6 +397,20 @@ async function saveStateNow(silent = false) {
 }
 
 async function triggerNightlyReplanWorkflow() {
+  if (authMode === "local" || (isLocalhost() && !getAuthCfg().token)) {
+    toast("🌙 Запускаю ночной ИИ-пересчёт локально через agy…");
+    try {
+      const res = await fetch("/local-vault/run-nightly-replan", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await loadFromLocalDevServer();
+      renderAll();
+      toast("🌙 Ночной ИИ-пересчёт завершён и загружен!");
+    } catch (e) {
+      toast("Ошибка локального пересчёта: " + e.message);
+    }
+    return;
+  }
   const cfg = getAuthCfg();
   if (authMode !== "github" || !cfg.owner || !cfg.repo || !cfg.token) {
     toast("Войди через GitHub Token (или запусти локально: python F:\\life-tracker-vault\\scripts\\nightly_replan.py)");
@@ -425,6 +438,20 @@ async function triggerNightlyReplanWorkflow() {
 }
 
 async function triggerAiWorkflow() {
+  if (authMode === "local" || (isLocalhost() && !getAuthCfg().token)) {
+    toast("🤖 Генерирую ИИ-обзор недели локально через agy…");
+    try {
+      const res = await fetch("/local-vault/run-ai-review", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await loadFromLocalDevServer();
+      renderAll();
+      toast("✅ ИИ-обзор недели обновлён!");
+    } catch (e) {
+      toast("Ошибка локального ИИ-обзора: " + e.message);
+    }
+    return;
+  }
   const cfg = getAuthCfg();
   if (authMode !== "github" || !cfg.owner || !cfg.repo || !cfg.token) {
     toast("Локально запусти F:\\life-tracker-vault\\sync.bat, либо войди через GitHub Token");
@@ -524,9 +551,17 @@ const CAT_LABELS = {
   life: "Жизнь / Отдых",
 };
 
+function isRoutineTask(task) {
+  return /^(vit-|sport-)/.test(String(task?.id || ""));
+}
+
 function isPhoneFriendlyTask(task) {
   if (!task) return false;
   if (typeof task.phoneFriendly === "boolean") return task.phoneFriendly;
+  const url = String(task.url || "");
+  if (url.toLowerCase().startsWith("lifecourse://")) return false;
+  const resAndTitle = `${task.resource || ""} ${task.title || ""}`;
+  if (/f:\\courses|lifecourse:\/\//i.test(resAndTitle)) return false;
   const title = String(task.title || "");
   if (/^\s*(практика|лаба|тренажёр)\b/i.test(title)) return false;
   if (
@@ -600,7 +635,7 @@ function renderHeaderAndKpis() {
   $("kpi-sched-sub").textContent = `План по дням (${schedPct}%)`;
 
   const saved = Number(state.meta.savedEur || 0);
-  const target = Number(state.meta.targetSavedEur || 9000);
+  const target = Number(state.meta.targetSavedEur || 10000);
   const eurPct = target > 0 ? Math.min(100, Math.round((saved / target) * 100)) : 0;
   $("kpi-eur").textContent = `€${saved.toLocaleString("ru-RU")}`;
   $("kpi-eur-bar").style.width = `${eurPct}%`;
@@ -672,11 +707,18 @@ function renderSelectedDaySchedule() {
       : `📱 Только с телефона: Выкл (все ${tasks.length})`;
   }
 
-  const totalMins = tasks.reduce((acc, t) => acc + calcMinutes(t.startTime, t.endTime), 0);
+  const studyMins = tasks
+    .filter((t) => !isRoutineTask(t))
+    .reduce((acc, t) => acc + calcMinutes(t.startTime, t.endTime), 0);
   const durBadge = $("day-duration-badge");
-  const isOverloaded = (dow >= 1 && dow <= 5 && totalMins > 240) || ((dow === 0 || dow === 6) && totalMins > 90);
-  durBadge.textContent = formatDuration(totalMins) + (isOverloaded ? " (многовато!)" : "");
-  durBadge.className = "pill " + (isOverloaded ? "pill-warn" : totalMins > 0 ? "pill-ok" : "pill-muted");
+  const isOverloaded = (dow >= 1 && dow <= 5 && studyMins > 240) || ((dow === 0 || dow === 6) && studyMins > 90);
+  durBadge.textContent =
+    studyMins > 0
+      ? formatDuration(studyMins) + (isOverloaded ? " (многовато!)" : "")
+      : tasks.length
+      ? "⏱ Режим / отдых"
+      : "⏱ Без тайминга";
+  durBadge.className = "pill " + (isOverloaded ? "pill-warn" : studyMins > 0 ? "pill-ok" : "pill-muted");
 
   const box = $("day-schedule-list");
   const visibleTasks = phoneOnlyFilter ? tasks.filter((t) => isPhoneFriendlyTask(t)) : tasks;
@@ -827,7 +869,10 @@ function renderSelectedDaySchedule() {
       if (idx < 0) return;
       const [moved] = list.splice(idx, 1);
       setTasksForDate(selectedDate, list);
-      const nextIso = addDaysIso(selectedDate, 1);
+      let nextIso = addDaysIso(selectedDate, 1);
+  for (let hop = 0; hop < 14 && isFixedHolidayOrWeekend(nextIso); hop++) {
+    nextIso = addDaysIso(nextIso, 1);
+  }
       const nextList = state.scheduledTasks[nextIso] || [];
       nextList.push(moved);
       setTasksForDate(nextIso, nextList);
@@ -888,10 +933,25 @@ function renderSelectedDayHabitsAndLogs() {
   });
 }
 
+function matchesTopicTerm(text, term) {
+  if (!text || !term) return false;
+  if (term === "сеть" || term === "сети") {
+    return /(^|[^а-яё])сет(ь|и|ей|евой|евые|евая)(?=$|[^а-яё])/i.test(text);
+  }
+  if (term === "логи") {
+    return /(^|[^а-яё])лог(и|ов|ам|ирован)/i.test(text);
+  }
+  if (term.length <= 4 || /^[a-z0-9/_-]+$/i.test(term)) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|[^a-zа-яё0-9_])${escaped}(?=$|[^a-zа-яё0-9_])`, "i").test(text);
+  }
+  return text.includes(term);
+}
+
 const TOPIC_SYNONYMS = {
   kubernetes: ["kubernetes", "k8s", "кубер", "helm", "pod", "ingress", "kubectl", "кластер", "minikube", "k3s"],
   docker: ["docker", "докер", "контейнер", "dockerfile", "compose", "cgroups", "namespaces"],
-  linux: ["linux", "линукс", "bash", "systemd", "ubuntu", "ssh", "inode", "процесс", "oom", "lsof", "iostat", "journalctl"],
+  linux: ["linux", "линукс", "bash", "systemd", "ubuntu", "ssh", "inode", "oom", "lsof", "iostat", "journalctl"],
   network: ["сеть", "сети", "nginx", "dns", "tcp", "http", "https", "tls", "sni", "vpn", "proxy", "502", "504", "tcpdump"],
   cicd: ["ci/cd", "cicd", "gitlab", "github", "actions", "пайплайн", "деплой", "git", "rebase", "canary"],
   iac: ["terraform", "терраформ", "tfstate", "ansible", "ансибл", "iac", "облак", "aws"],
@@ -1217,7 +1277,7 @@ function renderSelectedDayPosts() {
 
   const matchedTerms = new Set();
   for (const [, syns] of Object.entries(TOPIC_SYNONYMS)) {
-    if (syns.some((s) => queryText.includes(s))) {
+    if (syns.some((s) => matchesTopicTerm(queryText, s))) {
       syns.forEach((s) => matchedTerms.add(s));
     }
   }
@@ -1233,7 +1293,7 @@ function renderSelectedDayPosts() {
         const blob = `${p.title} ${p.summary} ${(p.tags || []).join(" ")}`.toLowerCase();
         let hits = 0;
         for (const term of matchedTerms) {
-          if (blob.includes(term)) hits++;
+          if (matchesTopicTerm(blob, term)) hits++;
         }
         return { p, hits };
       })
@@ -1311,7 +1371,7 @@ function renderPlan60Overview() {
     .map((iso) => {
       const tasks = getTasksForDate(iso);
       const done = tasks.filter((t) => t.done).length;
-      const mins = tasks.reduce((a, t) => a + calcMinutes(t.startTime, t.endTime), 0);
+      const mins = tasks.filter((t) => !isRoutineTask(t)).reduce((a, t) => a + calcMinutes(t.startTime, t.endTime), 0);
       return `<div class="plan60-day ${iso === today ? "is-today" : ""}" data-jump-date="${iso}">
         <div class="row-between wrap" style="margin-bottom:6px;">
           <strong>${escapeHtml(formatHumanDate(iso))}</strong>
@@ -1581,7 +1641,7 @@ function renderAiReviews() {
         ${carriedList ? `<ul class="ai-list" style="margin-top:8px;">${carriedList}</ul>` : ""}
       </div>`;
     } else {
-      nightlyBox.innerHTML = `<div class="card"><p class="muted" style="margin:0;">🌙 Ночной ИИ-пересчёт настроен на <strong>04:00 (Europe/Kaliningrad)</strong> в GitHub Actions. После первого запуска здесь появится отчёт о перенесённых задачах и правках.</p></div>`;
+      nightlyBox.innerHTML = `<div class="card"><p class="muted" style="margin:0;">🌙 Ночной ИИ-пересчёт настроен на <strong>03:05 / при старте ПК после 03:00 (локальный agy)</strong> с резервом в GitHub Actions в <strong>04:30 (Europe/Kaliningrad)</strong>. После первого запуска здесь появится отчёт о перенесённых задачах и правках.</p></div>`;
     }
   }
 
@@ -1658,7 +1718,7 @@ function renderInterviews() {
   const box = $("interviews-list");
   const list = [...(state.interviews || [])].reverse();
   if (!list.length) {
-    box.innerHTML = `<div class="card"><p class="muted">Воронка пока пуста. Первые тестовые отклики стоят в твоём плане на конец января!</p></div>`;
+    box.innerHTML = `<div class="card"><p class="muted">Воронка пока пуста. Первые тестовые отклики стоят в твоём плане на первую неделю января!</p></div>`;
     return;
   }
   box.innerHTML = list
@@ -1715,7 +1775,7 @@ function renderSettings() {
   $("gh-autosave").checked = cfg.autoSave !== false;
 
   $("cfg-saved-eur").value = state.meta.savedEur || 0;
-  $("cfg-target-eur").value = state.meta.targetSavedEur || 9000;
+  $("cfg-target-eur").value = state.meta.targetSavedEur || 10000;
   $("cfg-language").value = state.meta.selectedLanguage || "Выберу в январе (DE / ES)";
 }
 
@@ -1914,9 +1974,9 @@ function applyAiPlanChanges(msg) {
     } else if (act === "move") {
       const from = ch.fromDate || ch.date || selectedDate;
       const to = ch.toDate;
-      if (!to || from === to) continue;
+      if (!to || from === to || isFixedHolidayOrWeekend(to)) continue;
       const fromList = state.scheduledTasks[from] || [];
-      const idx = fromList.findIndex((x) => x.id === ch.taskId && !x.fixedDate);
+      const idx = fromList.findIndex((x) => x.id === ch.taskId && !x.fixedDate && !x.done);
       if (idx >= 0) {
         const [moved] = fromList.splice(idx, 1);
         setTasksForDate(from, fromList);
@@ -1945,9 +2005,11 @@ function applyAiPlanChanges(msg) {
       const list = state.scheduledTasks[dt] || [];
       const item = list.find((x) => x.id === ch.taskId);
       if (item) {
-        if (ch.title) item.title = ch.title;
-        if (ch.startTime !== undefined) item.startTime = ch.startTime;
-        if (ch.endTime !== undefined) item.endTime = ch.endTime;
+        if (!item.fixedDate) {
+          if (ch.title) item.title = ch.title;
+          if (ch.startTime !== undefined) item.startTime = ch.startTime;
+          if (ch.endTime !== undefined) item.endTime = ch.endTime;
+        }
         if (ch.priority) item.priority = ch.priority;
         if (ch.focusNote) item.focusNote = ch.focusNote;
         appliedCount++;
@@ -2275,9 +2337,11 @@ function isFixedHolidayOrWeekend(iso) {
   const dow = parseIsoLocal(iso).getDay();
   if (dow === 0 || dow === 6) return true;
   // Новогодние выходные не заполняем учебными задачами автоматически
-  if (iso >= "2026-12-31" && iso <= "2027-01-02") return true;
-  // День экзамена 3 февраля не трогаем
+  if (iso >= "2026-12-31" && iso <= "2027-01-03") return true;
+  // День экзамена не трогаем
   if (iso === "2027-02-03") return true;
+  const arr = state.scheduledTasks?.[iso] || [];
+  if (arr.some((t) => t.fixedDate && /экзамен/i.test(String(t.title || "")))) return true;
   return false;
 }
 
@@ -2317,7 +2381,9 @@ function rebalanceUpcomingPlan(fromIso, factText) {
       if (!arr || !arr.length) continue;
       const kept = [];
       for (const task of arr) {
-        if (task.done || task.fixedDate) {
+        // Никогда не удаляем фиксированные задачи и задачи основной программы курсов (многодневные модули разделяют ключевые слова)
+        const isCurriculumTask = /^d\d{4}-/.test(String(task.id || "")) || String(task.url || "").startsWith("lifecourse://");
+        if (task.done || task.fixedDate || isCurriculumTask) {
           kept.push(task);
           continue;
         }
@@ -2327,15 +2393,11 @@ function rebalanceUpcomingPlan(fromIso, factText) {
           continue;
         }
         let overlap = 0;
-        let techOverlap = 0;
         for (const w of tTokens) {
-          if (coveredTokens.has(w)) {
-            overlap++;
-            if (TECH_TOKENS.has(w)) techOverlap++;
-          }
+          if (coveredTokens.has(w)) overlap++;
         }
         const ratio = overlap / tTokens.size;
-        if (ratio >= 0.55 || techOverlap >= 2) {
+        if (ratio >= 0.85) {
           deduped++;
         } else {
           kept.push(task);
@@ -2399,13 +2461,21 @@ $("btn-pull-next-task").addEventListener("click", () => {
 
 $("btn-carry-unfinished").addEventListener("click", () => {
   const list = state.scheduledTasks[selectedDate] || [];
-  const unfinished = list.filter((t) => !t.done);
-  if (!unfinished.length) return toast("На этот день нет невыполненных задач!");
-  const remaining = list.filter((t) => t.done);
+  const unfinished = list.filter((t) => !t.done && !t.fixedDate);
+  if (!unfinished.length) {
+    return toast("Нет невыполненных переносимых задач (витамины, спорт и фиксированные дела остаются на месте).");
+  }
+  const remaining = list.filter((t) => t.done || t.fixedDate);
   setTasksForDate(selectedDate, remaining);
-  const nextIso = addDaysIso(selectedDate, 1);
+  let nextIso = addDaysIso(selectedDate, 1);
+  for (let hop = 0; hop < 14 && isFixedHolidayOrWeekend(nextIso); hop++) {
+    nextIso = addDaysIso(nextIso, 1);
+  }
   const nextList = state.scheduledTasks[nextIso] || [];
-  nextList.push(...unfinished);
+  const existingIds = new Set(nextList.map((t) => t.id));
+  for (const item of unfinished) {
+    if (!existingIds.has(item.id)) nextList.push(item);
+  }
   setTasksForDate(nextIso, nextList);
   markDirty();
   selectedDate = nextIso;
@@ -2622,7 +2692,7 @@ $("btn-reload-vault").addEventListener("click", async () => {
 
 $("btn-save-meta").addEventListener("click", () => {
   state.meta.savedEur = Number($("cfg-saved-eur").value || 0);
-  state.meta.targetSavedEur = Number($("cfg-target-eur").value || 9000);
+  state.meta.targetSavedEur = Number($("cfg-target-eur").value || 10000);
   state.meta.selectedLanguage = $("cfg-language").value;
   markDirty();
   renderHeaderAndKpis();
@@ -2687,24 +2757,29 @@ function parseIsoLocal(iso) {
   return new Date(y, m - 1, d);
 }
 
-function parseTimeMinutes(hhmm) {
-  if (!hhmm || !/^\\d{1,2}:\\d{2}$/.test(String(hhmm))) return null;
-  const [h, m] = String(hhmm).split(":").map(Number);
-  return h * 60 + m;
-}
+const PRIORITY_ORDER = { high: 0, focus: 1, normal: 2 };
 
-function isTaskVisibleNow(task, now = new Date()) {
-  if (!task || task.done) return false;
-  if (!task.showAtStartTime) return true;
-  const startMin = parseTimeMinutes(task.startTime);
-  if (startMin === null) return true;
-  const nowMin = now.getHours() * 60 + now.getMinutes();
-  return nowMin >= startMin;
+function getTaskPriority(task) {
+  if (!task) return "normal";
+  if (task.priority === "high" || task.priority === "focus" || task.priority === "normal") {
+    return task.priority;
+  }
+  const title = String(task.title || "");
+  if (task.fixedDate && !task.coursePostId) return "high";
+  if (/заявлен|экзамен|сочинен|дедлайн|собес|оффер|резюме|критичн|первым/i.test(title)) return "high";
+  if (/практика|лаба|тренажёр|killercoda|sadservers|dockerfile|docker-compose|terraform|ansible|kubernetes|helm|nginx|systemd|пайплайн|курс/i.test(title)) {
+    return "focus";
+  }
+  return "normal";
 }
 
 function isPhoneFriendlyTask(task) {
   if (!task) return false;
   if (typeof task.phoneFriendly === "boolean") return task.phoneFriendly;
+  const url = String(task.url || "");
+  if (url.toLowerCase().startsWith("lifecourse://")) return false;
+  const resAndTitle = \`\${task.resource || ""} \${task.title || ""}\`;
+  if (/f:\\\\courses|lifecourse:\\/\\//i.test(resAndTitle)) return false;
   const title = String(task.title || "");
   if (/^\\s*(практика|лаба|тренажёр)\\b/i.test(title)) return false;
   if (/поднять ubuntu|wsl2|\\bvm\\b|minikube|k3s|killercoda|sadservers|переписать dockerfile|docker-compose|добавить в пайплайн|довести пайплайн|helm-чарт|terraform apply|ansible-роль|kube-prometheus|скрипт парсинга|распаковать/i.test(title)) {
@@ -2770,6 +2845,7 @@ function addSymbol(stack, name, size, color) {
 }
 
 function formatTaskTime(task) {
+  if (task.allDay) return "Весь день";
   if (task.startTime && task.endTime) return \`\${task.startTime}–\${task.endTime}\`;
   if (task.startTime) return task.startTime;
   return "";
@@ -2812,7 +2888,8 @@ function addFeaturedTaskCard(parent, task, isSmall) {
 
   card.addSpacer(5);
 
-  const prioPrefix = task.priority === "high" ? "🔥 " : task.priority === "focus" ? "🎯 " : "";
+  const prio = getTaskPriority(task);
+  const prioPrefix = prio === "high" ? "🔥 " : prio === "focus" ? "🎯 " : "";
   const titleTxt = card.addText(prioPrefix + task.title);
   titleTxt.font = Font.mediumSystemFont(isSmall ? 11.5 : 12.5);
   titleTxt.textColor = new Color("#f8fafc");
@@ -2851,7 +2928,8 @@ function addCompactTaskCard(parent, task, lineLimit) {
     tm.lineLimit = 1;
   }
 
-  const prioPrefix = task.priority === "high" ? "🔥 " : task.priority === "focus" ? "🎯 " : "";
+  const prio = getTaskPriority(task);
+  const prioPrefix = prio === "high" ? "🔥 " : prio === "focus" ? "🎯 " : "";
   const txt = card.addText(prioPrefix + task.title);
   txt.font = Font.mediumSystemFont(11.5);
   txt.textColor = new Color("#f1f5f9");
@@ -2887,16 +2965,19 @@ function buildWidget(state, offline) {
   }
 
   const now = new Date();
-  const nowMin = now.getHours() * 60 + now.getMinutes();
   const today = localDateIso(now);
   const dt = parseIsoLocal(today);
   const dateLabel = isSmall
     ? \`\${dt.getDate()} \${MONTHS_SHORT[dt.getMonth()]}\`
     : \`\${DOW_SHORT[dt.getDay()]}, \${dt.getDate()} \${MONTHS_SHORT[dt.getMonth()]}\`;
 
-  const allToday = [...(state.scheduledTasks?.[today] || [])].sort((a, b) =>
-    (a.startTime || "99:99").localeCompare(b.startTime || "99:99")
-  );
+  const allToday = [...(state.scheduledTasks?.[today] || [])].sort((a, b) => {
+    const aKey = a.allDay ? "00:00" : a.startTime || "99:99";
+    const bKey = b.allDay ? "00:00" : b.startTime || "99:99";
+    const cmp = aKey.localeCompare(bKey);
+    if (cmp !== 0) return cmp;
+    return PRIORITY_ORDER[getTaskPriority(a)] - PRIORITY_ORDER[getTaskPriority(b)];
+  });
   const doneToday = allToday.filter((t) => t.done);
   const phoneTodo = allToday.filter((t) => !t.done && isPhoneFriendlyTask(t));
   const pcTodo = allToday.filter((t) => !t.done && !isPhoneFriendlyTask(t));
@@ -2989,7 +3070,9 @@ function buildWidget(state, offline) {
           tm.lineLimit = 1;
         }
 
-        const txt = row.addText(task.title);
+        const prio = getTaskPriority(task);
+        const prioPrefix = prio === "high" ? "🔥 " : prio === "focus" ? "🎯 " : "";
+        const txt = row.addText(prioPrefix + task.title);
         txt.font = Font.mediumSystemFont(isSmall ? 10.5 : 11.5);
         txt.textColor = new Color("#f1f5f9");
         txt.lineLimit = isSmall ? 2 : 1;

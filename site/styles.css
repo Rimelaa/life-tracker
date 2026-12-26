@@ -244,6 +244,45 @@ h3 { margin: 0 0 8px; font-size: 0.94rem; color: var(--muted); }
   border: 1px solid #2b3c58;
   color: var(--cyan);
 }
+.time-badge.all-day {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fcd34d;
+  font-family: inherit;
+  font-weight: 600;
+}
+.task-row.all-day-task {
+  border-left: 3px solid var(--amber);
+}
+.task-row.prio-high-row {
+  border-left: 3px solid var(--danger);
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.08) 0%, var(--surface-2) 28%);
+}
+.task-row.prio-focus-row {
+  border-left: 3px solid var(--violet);
+  background: linear-gradient(90deg, rgba(167, 139, 250, 0.08) 0%, var(--surface-2) 28%);
+}
+.prio-badge {
+  font-size: 0.72rem;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-weight: 600;
+}
+.prio-high {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
+.prio-focus {
+  background: rgba(167, 139, 250, 0.16);
+  border: 1px solid rgba(167, 139, 250, 0.4);
+  color: #ddd6fe;
+}
+.task-focus-note {
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
 .cat-badge {
   font-size: 0.72rem;
   padding: 1px 7px;
@@ -466,6 +505,29 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--c
   border: 1px solid var(--border);
   color: var(--cyan);
 }
+.tag-course {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fcd34d;
+  font-weight: 600;
+}
+.course-active-card {
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.06);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  font-size: 0.85rem;
+}
+.course-active-card.expired {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.07);
+}
+.course-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
 
 .form-grid {
   display: grid;
@@ -483,6 +545,70 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--c
 }
 .ai-list { margin: 8px 0 0; padding-left: 18px; }
 .ai-list li { margin-bottom: 6px; }
+
+/* EVENING AI CHAT */
+.chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 460px;
+  overflow-y: auto;
+  padding: 12px;
+  background: #0d131d;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+.chat-bubble {
+  max-width: 88%;
+  padding: 10px 13px;
+  border-radius: 12px;
+  font-size: 0.88rem;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.chat-bubble-user {
+  align-self: flex-end;
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: var(--text);
+}
+.chat-bubble-ai {
+  align-self: flex-start;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.chat-meta {
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.chat-changes-box {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #0d131d;
+  border: 1px solid #2b4263;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-change-item {
+  font-size: 0.81rem;
+  color: #cbd5e1;
+}
+.chat-input-box {
+  background: #0f1622;
+  border: 1px dashed #2e3f5c;
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+@media (max-width: 640px) {
+  .chat-bubble { max-width: 96%; }
+  #btn-send-chat { width: 100%; }
+}
 
 .log-card {
   padding: 10px 12px;
@@ -681,6 +807,7 @@ code {
   }
   .widget-actions-row .btn,
   #btn-save-day,
+  #btn-trigger-nightly,
   #btn-trigger-ai,
   #btn-add-interview {
     width: 100%;
