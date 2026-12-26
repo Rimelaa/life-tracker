@@ -397,6 +397,33 @@ async function saveStateNow(silent = false) {
   }
 }
 
+async function triggerNightlyReplanWorkflow() {
+  const cfg = getAuthCfg();
+  if (authMode !== "github" || !cfg.owner || !cfg.repo || !cfg.token) {
+    toast("Войди через GitHub Token (или запусти локально: python F:\\life-tracker-vault\\scripts\\nightly_replan.py)");
+    return;
+  }
+  const branch = cfg.branch || "main";
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/actions/workflows/nightly-replan.yml/dispatches`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg.token}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ref: branch, inputs: { force: "true" } }),
+      }
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    toast("🌙 Ночной ИИ-пересчёт запущен в GitHub Actions! Обнови страницу через ~1 мин.");
+  } catch (e) {
+    toast("Не удалось запустить ночной пересчёт: " + e.message);
+  }
+}
+
 async function triggerAiWorkflow() {
   const cfg = getAuthCfg();
   if (authMode !== "github" || !cfg.owner || !cfg.repo || !cfg.token) {
@@ -1536,6 +1563,28 @@ function renderSavebot() {
 }
 
 function renderAiReviews() {
+  const nightlyBox = $("ai-nightly-replan");
+  if (nightlyBox) {
+    const nr = state?.meta?.lastNightlyReplan;
+    if (nr && nr.date) {
+      const carriedList = (nr.carriedTasks || [])
+        .map((t) => `<li><code>${escapeHtml(t.fromDate || "")}</code> → ${escapeHtml(t.title || "")}</li>`)
+        .join("");
+      nightlyBox.innerHTML = `<div class="card">
+        <div class="row-between wrap">
+          <strong>🌙 Последний ночной ИИ-пересчёт (${escapeHtml(nr.date)})</strong>
+          <span class="pill pill-ok">${escapeHtml(nr.provider || "auto")} • перенесено: ${nr.carriedCount || 0} • сдвинуто дней: ${nr.shiftedDays || 0}</span>
+        </div>
+        ${nr.headline ? `<div style="margin-top:8px;font-weight:600;">${escapeHtml(nr.headline)}</div>` : ""}
+        ${nr.analysis ? `<p style="margin:6px 0 0;">${escapeHtml(nr.analysis)}</p>` : ""}
+        ${nr.tomorrowFocus ? `<p class="muted" style="margin:6px 0 0;">🎯 ${escapeHtml(nr.tomorrowFocus)}</p>` : ""}
+        ${carriedList ? `<ul class="ai-list" style="margin-top:8px;">${carriedList}</ul>` : ""}
+      </div>`;
+    } else {
+      nightlyBox.innerHTML = `<div class="card"><p class="muted" style="margin:0;">🌙 Ночной ИИ-пересчёт настроен на <strong>04:00 (Europe/Kaliningrad)</strong> в GitHub Actions. После первого запуска здесь появится отчёт о перенесённых задачах и правках.</p></div>`;
+    }
+  }
+
   const latestBox = $("ai-latest");
   const histBox = $("ai-history");
   const r = reviews?.latest;
@@ -2176,6 +2225,9 @@ $("btn-lock-app").addEventListener("click", lockApp);
 $("btn-open-settings").addEventListener("click", () => switchTab("settings"));
 $("btn-sync-gh").addEventListener("click", () => saveStateNow(false));
 $("btn-trigger-ai").addEventListener("click", triggerAiWorkflow);
+if ($("btn-trigger-nightly")) {
+  $("btn-trigger-nightly").addEventListener("click", triggerNightlyReplanWorkflow);
+}
 
 $("btn-prev-day").addEventListener("click", () => {
   selectedDate = addDaysIso(selectedDate, -1);

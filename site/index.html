@@ -84,6 +84,7 @@
 
     <nav class="tabs" id="tabs">
       <button class="tab active" data-tab="dashboard">План по дням</button>
+      <button class="tab" data-tab="chat">💬 ИИ-чат</button>
       <button class="tab" data-tab="plan60">План 60 дней</button>
       <button class="tab" data-tab="devops">DevOps (8 нед)</button>
       <button class="tab" data-tab="savebot">Savebot <span id="badge-savebot" class="mini-badge">0</span></button>
@@ -169,13 +170,22 @@
                   <span>До</span>
                   <input type="time" id="task-end" value="12:15" />
                 </label>
-                <label class="mini-field" style="flex:1;min-width:130px;">
+                <label class="mini-field" style="flex:1;min-width:120px;">
                   <span>Категория</span>
                   <select id="task-cat">
                     <option value="devops">DevOps</option>
                     <option value="ege">ЕГЭ / Сочинение</option>
                     <option value="career">Карьера / Собесы</option>
                     <option value="life">Жизнь / Язык / Отдых</option>
+                  </select>
+                </label>
+                <label class="mini-field" style="flex:1;min-width:130px;">
+                  <span>Приоритет / фокус</span>
+                  <select id="task-priority">
+                    <option value="auto">Авто (умный)</option>
+                    <option value="high">🔥 Сделать первым</option>
+                    <option value="focus">🎯 Больше внимания</option>
+                    <option value="normal">Обычная</option>
                   </select>
                 </label>
                 <label class="chip-check" style="align-self:flex-end;">
@@ -204,7 +214,10 @@
             </label>
             <div class="row-between wrap" style="margin-top:10px;">
               <span class="muted" style="font-size:0.79rem;">При сохранении вечером план на завтра сам пересчитается без дублей (экзамены и праздники не двигаются).</span>
-              <button id="btn-save-day" class="btn btn-primary btn-sm">Сохранить итог дня и обновить план</button>
+              <div class="row-gap wrap">
+                <button type="button" id="btn-open-evening-chat" class="btn btn-ghost btn-sm">💬 Разобрать день в ИИ-чате →</button>
+                <button id="btn-save-day" class="btn btn-primary btn-sm">Сохранить итог дня и обновить план</button>
+              </div>
             </div>
 
             <div class="divider"></div>
@@ -216,8 +229,18 @@
             <div class="card" style="margin-bottom:0;">
               <div class="card-head wrap">
                 <div>
-                  <h2>📚 Посты Savebot под этот день</h2>
-                  <p class="muted" id="today-posts-hint">Автоматически подбираются под задачи выбранного дня</p>
+                  <h2>🎓 Курсы Savebot на неделю</h2>
+                  <p class="muted" id="weekly-courses-hint">Большие курсы сохраняются на 7 дней и ставятся в план как «Весь день»</p>
+                </div>
+              </div>
+              <div id="weekly-courses-list" class="stack-sm"></div>
+            </div>
+
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-head wrap">
+                <div>
+                  <h2>📚 Короткие посты Savebot под этот день</h2>
+                  <p class="muted" id="today-posts-hint">Короткие статьи и шпаргалки на 5–15 мин (большие курсы вынесены выше)</p>
                 </div>
               </div>
               <div id="today-posts-list" class="stack-sm"></div>
@@ -252,6 +275,43 @@
             <li>Зажми пустое место на экране «Домой» iPhone → <code>+</code> → найди <strong>Scriptable</strong> → выбери средний (<strong>Medium</strong>) или большой (<strong>Large</strong>) виджет.</li>
             <li>Зажми добавленный виджет → <strong>Изменить виджет</strong>: <code>Script</code> = <code>LifeTracker</code>, <code>When Interacting</code> = <code>Open URL</code>, <code>URL</code> = <code>https://rimelaa.github.io/life-tracker/</code>.</li>
           </ol>
+        </div>
+      </section>
+
+      <!-- TAB 1.5: EVENING AI CHAT -->
+      <section id="tab-chat" class="panel">
+        <div class="card">
+          <div class="card-head wrap">
+            <div>
+              <h2>💬 Вечерний ИИ-чат и корректировка плана</h2>
+              <p class="muted" id="ai-chat-subtitle">Напиши вечером, что успел сделать и как себя чувствуешь — ИИ разберёт день, обновит план на будущие дни и расставит приоритеты (🔥 / 🎯).</p>
+            </div>
+            <div class="row-gap wrap">
+              <span id="ai-chat-model-pill" class="pill pill-ok">⚡ Лёгкая модель</span>
+              <label class="chip-check" title="Сразу применять предложенные ИИ правки к календарю без подтверждения">
+                <input type="checkbox" id="ai-chat-autoapply" />
+                <span>Автоприменять</span>
+              </label>
+              <button type="button" id="btn-clear-chat" class="btn btn-sm btn-ghost">Очистить</button>
+            </div>
+          </div>
+
+          <div class="filter-bar" id="ai-chat-quick-prompts" style="margin-bottom:12px;">
+            <button type="button" class="chip" data-quick-prompt="Вот что я сделал сегодня: ">📝 Итог дня и поправить завтра</button>
+            <button type="button" class="chip" data-quick-prompt="Посмотри мои задачи на ближайшие 3 дня и расставь приоритеты: что важно сделать первым (high), а чему уделить больше времени и внимания (focus).">🔥 Расставить приоритеты (3 дня)</button>
+            <button type="button" class="chip" data-quick-prompt="Сегодня сильно устал, не успел часть задач. Разгрузи завтрашний день и мягко перенеси хвосты без перегруза.">😮‍💨 Устал — разгрузи завтра</button>
+            <button type="button" class="chip" data-quick-prompt="Сегодня закрыл всё раньше срока, есть силы двигаться быстрее. Подтяни важные задачи с ближайших дней.">⚡ Всё сделал — уплотни план</button>
+          </div>
+
+          <div id="ai-chat-messages" class="chat-messages"></div>
+
+          <form id="form-ai-chat" class="chat-input-box">
+            <textarea id="ai-chat-input" rows="2" placeholder="Например: Сегодня разобрал systemd и половину лабы по процессам, но не успел рассказ для сочинения. Завтра хочу сначала добить процессы, а потом перейти к сетям…"></textarea>
+            <div class="row-between wrap" style="margin-top:8px;">
+              <span class="muted" style="font-size:0.77rem;">На ПК работает локально через <code>agy</code> (<code>gemini-4-hydrogen-low</code>) без ключей; на iPhone — через лёгкую <code>gemini-2.5-flash-lite</code> (ключ в Настройках).</span>
+              <button type="submit" id="btn-send-chat" class="btn btn-primary">Отправить ИИ →</button>
+            </div>
+          </form>
         </div>
       </section>
 
@@ -303,6 +363,8 @@
           <div class="filter-bar" id="savebot-filters">
             <button class="chip active" data-filter="current-week">Под текущую неделю</button>
             <button class="chip" data-filter="new">✨ Новые</button>
+            <button class="chip" data-filter="courses">🎓 Курсы</button>
+            <button class="chip" data-filter="quick">⚡ Короткие</button>
             <button class="chip" data-filter="devops">DevOps</button>
             <button class="chip" data-filter="career">Карьера и собесы</button>
             <button class="chip" data-filter="ai">ИИ</button>
@@ -318,11 +380,15 @@
       <section id="tab-ai" class="panel">
         <div class="card row-between wrap">
           <div>
-            <h2>ИИ-обзор недели и рекомендации</h2>
-            <p class="muted" id="ai-meta">Генерируется локально через agy (F:\life-tracker-vault\sync.bat) или в приватном GitHub Actions.</p>
+            <h2>ИИ-обзор и ночной автопересчёт</h2>
+            <p class="muted" id="ai-meta">Ночной пересчёт запускается автоматически каждую ночь в 04:00 (GitHub Actions).</p>
           </div>
-          <button id="btn-trigger-ai" class="btn btn-primary">Запустить ИИ-обзор (GitHub Actions)</button>
+          <div class="row gap-sm wrap">
+            <button id="btn-trigger-nightly" class="btn btn-primary">🌙 Запустить ночной пересчёт</button>
+            <button id="btn-trigger-ai" class="btn btn-ghost">Запустить ИИ-обзор недели</button>
+          </div>
         </div>
+        <div id="ai-nightly-replan" class="stack-sm"></div>
         <div id="ai-latest" class="stack-md"></div>
         <div id="ai-history" class="stack-sm"></div>
       </section>
@@ -371,6 +437,10 @@
             <label class="field">
               <span>GitHub Personal Access Token</span>
               <input type="password" id="gh-token" placeholder="github_pat_..." />
+            </label>
+            <label class="field">
+              <span>Gemini API Key для ИИ-чата с iPhone (необязательно, модель gemini-2.5-flash-lite)</span>
+              <input type="password" id="ai-gemini-key" placeholder="AIza... (на ПК не нужен — работает локальный agy)" />
             </label>
             <label class="chip-check" style="margin:6px 0 10px;">
               <input type="checkbox" id="gh-autosave" checked />
