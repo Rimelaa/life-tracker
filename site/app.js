@@ -2730,8 +2730,7 @@ async function loadState() {
         Pragma: "no-cache",
       };
       const raw = await req.loadString();
-      const status = req.response?.statusCode || 0;
-      const parsed = status === 200 ? JSON.parse(raw) : null;
+      const parsed = JSON.parse(raw);
       if (parsed && parsed.meta) {
         fm.writeString(cachePath, raw);
         return { state: parsed, offline: false };
@@ -2899,29 +2898,10 @@ function buildWidget(state, offline) {
     (a.startTime || "99:99").localeCompare(b.startTime || "99:99")
   );
   const doneToday = allToday.filter((t) => t.done);
-  const phoneTodo = allToday.filter((t) => isPhoneFriendlyTask(t) && isTaskVisibleNow(t, now));
-  const upcomingTimed = allToday
-    .filter((t) => !t.done && isPhoneFriendlyTask(t) && t.showAtStartTime)
-    .map((t) => ({ task: t, mins: parseTimeMinutes(t.startTime) }))
-    .filter((x) => x.mins !== null && x.mins > nowMin)
-    .sort((a, b) => a.mins - b.mins);
+  const phoneTodo = allToday.filter((t) => !t.done && isPhoneFriendlyTask(t));
   const pcTodo = allToday.filter((t) => !t.done && !isPhoneFriendlyTask(t));
 
-  const fiveMinLater = now.getTime() + 5 * 60 * 1000;
-  if (upcomingTimed.length > 0) {
-    const nextMin = upcomingTimed[0].mins;
-    const nextDt = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      Math.floor(nextMin / 60),
-      nextMin % 60,
-      0
-    );
-    w.refreshAfterDate = new Date(Math.min(nextDt.getTime(), fiveMinLater));
-  } else {
-    w.refreshAfterDate = new Date(fiveMinLater);
-  }
+  w.refreshAfterDate = new Date(now.getTime() + 5 * 60 * 1000);
 
   const allTopics = (state.devopsWeeks || []).flatMap((wk) => wk.topics || []);
   const doneTopics = allTopics.filter((t) => t.done).length;
@@ -3098,11 +3078,16 @@ function buildWidget(state, offline) {
     const refreshBtn = footer.addStack();
     refreshBtn.layoutHorizontally();
     refreshBtn.centerAlignContent();
-    refreshBtn.setPadding(2, 5, 2, 5);
+    refreshBtn.spacing = 3;
+    refreshBtn.setPadding(2, 6, 2, 6);
     refreshBtn.backgroundColor = new Color("#334155", 0.5);
     refreshBtn.cornerRadius = 6;
     refreshBtn.url = \`scriptable:///run/\${encodeURIComponent(Script.name())}?action=refresh\`;
     addSymbol(refreshBtn, "arrow.clockwise", 9.5, new Color("#cbd5e1"));
+    const hhmm = \`\${String(now.getHours()).padStart(2, "0")}:\${String(now.getMinutes()).padStart(2, "0")}\`;
+    const rTxt = refreshBtn.addText(hhmm);
+    rTxt.font = Font.mediumMonospacedSystemFont(9.5);
+    rTxt.textColor = new Color("#cbd5e1");
 
     footer.addSpacer(8);
 
