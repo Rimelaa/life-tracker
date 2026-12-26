@@ -20,6 +20,7 @@ let phoneOnlyFilter = false; // По умолчанию false: при откры
 let taskPhoneManual = false;
 let dirty = false;
 let savingInFlight = false;
+let pendingSaveAfterFlight = false;
 let autoSaveTimer = null;
 let authMode = "github"; // "github" | "local"
 
@@ -166,6 +167,7 @@ async function loadFromGithubVault(cfg) {
   let remoteState = stateData.json;
 
   // Проверяем локальный несохранённый черновик этого устройства
+  let restoredLocalDraft = false;
   try {
     const cached = JSON.parse(localStorage.getItem(LS_CACHE) || "null");
     if (cached && cached.dirty && cached.state) {
@@ -174,6 +176,7 @@ async function loadFromGithubVault(cfg) {
       if (cTime > rTime) {
         remoteState = cached.state;
         dirty = true;
+        restoredLocalDraft = true;
       }
     }
   } catch {}
@@ -187,6 +190,14 @@ async function loadFromGithubVault(cfg) {
   if (feedJson) feed = feedJson;
   if (reviewsJson) reviews = reviewsJson;
   authMode = "github";
+
+  // Если восстановили несохранённый локальный черновик (например, закрыли вкладку до автосохранения) — сразу доотправляем в GitHub
+  if (restoredLocalDraft && cfg.autoSave !== false) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      saveStateNow(true);
+    }, 300);
+  }
 }
 
 async function loadFromLocalDevServer() {
@@ -225,7 +236,7 @@ function normalizeState(s) {
   return s;
 }
 
-function markDirty() {
+function markDirty(delayMs = 2500) {
   dirty = true;
   state.meta.updatedAt = new Date().toISOString();
   localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: true, state }));
@@ -237,7 +248,7 @@ function markDirty() {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(() => {
       saveStateNow(true);
-    }, 3000);
+    }, delayMs);
   }
 }
 
@@ -263,8 +274,13 @@ function updateSyncPill() {
 }
 
 async function saveStateNow(silent = false) {
-  if (savingInFlight || !state) return;
+  if (!state) return;
+  if (savingInFlight) {
+    pendingSaveAfterFlight = true;
+    return;
+  }
   clearTimeout(autoSaveTimer);
+  const snapshotUpdatedAt = state.meta?.updatedAt;
 
   if (authMode === "local") {
     savingInFlight = true;
@@ -276,14 +292,22 @@ async function saveStateNow(silent = false) {
         body: JSON.stringify(state, null, 2),
       });
       if (!res.ok) throw new Error("HTTP " + res.status);
-      dirty = false;
-      localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: false, state }));
+      if (state.meta?.updatedAt === snapshotUpdatedAt) {
+        dirty = false;
+        localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: false, state }));
+      } else {
+        pendingSaveAfterFlight = true;
+      }
       if (!silent) toast("Сохранено в F:\\life-tracker-vault!");
     } catch (e) {
       if (!silent) toast("Ошибка локального сохранения: " + e.message);
     } finally {
       savingInFlight = false;
       updateSyncPill();
+      if (pendingSaveAfterFlight) {
+        pendingSaveAfterFlight = false;
+        saveStateNow(true);
+      }
     }
     return;
   }
@@ -353,8 +377,12 @@ async function saveStateNow(silent = false) {
     const out = await res.json();
     if (out?.content?.sha) stateSha = out.content.sha;
 
-    dirty = false;
-    localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: false, state }));
+    if (state.meta?.updatedAt === snapshotUpdatedAt) {
+      dirty = false;
+      localStorage.setItem(LS_CACHE, JSON.stringify({ dirty: false, state }));
+    } else {
+      pendingSaveAfterFlight = true;
+    }
     if (!silent) toast("🔒 Прогресс сохранён в приватный Vault!");
   } catch (e) {
     toast("Ошибка сохранения: " + e.message);
@@ -362,6 +390,10 @@ async function saveStateNow(silent = false) {
     savingInFlight = false;
     btn.disabled = false;
     updateSyncPill();
+    if (pendingSaveAfterFlight) {
+      pendingSaveAfterFlight = false;
+      saveStateNow(true);
+    }
   }
 }
 
@@ -698,7 +730,7 @@ function renderSelectedDaySchedule() {
       if (item) {
         item.done = cb.checked;
         if (item.coursePostId) syncCourseProgressFromSchedule(item.coursePostId);
-        markDirty();
+        markDirty(400);
         renderHeaderAndKpis();
         renderDateNavigator();
         renderSelectedDaySchedule();
@@ -2635,16 +2667,19 @@ async function loadState() {
 
   if (GITHUB_TOKEN && GITHUB_TOKEN !== "PASTE_GITHUB_TOKEN_HERE") {
     try {
-      const url = \`https://api.github.com/repos/\${encodeURIComponent(OWNER)}/\${encodeURIComponent(REPO)}/contents/data/state.json?ref=\${encodeURIComponent(BRANCH)}\`;
+      const url = \`https://api.github.com/repos/\${encodeURIComponent(OWNER)}/\${encodeURIComponent(REPO)}/contents/data/state.json?ref=\${encodeURIComponent(BRANCH)}&_=\${Date.now()}\`;
       const req = new Request(url);
       req.timeoutInterval = 12;
       req.headers = {
         Authorization: \`Bearer \${GITHUB_TOKEN}\`,
         Accept: "application/vnd.github.raw+json",
         "User-Agent": "Scriptable-LifeTracker",
+        "Cache-Control": "no-cache, no-store, max-age=0",
+        Pragma: "no-cache",
       };
       const raw = await req.loadString();
-      const parsed = JSON.parse(raw);
+      const status = req.response?.statusCode || 0;
+      const parsed = status === 200 ? JSON.parse(raw) : null;
       if (parsed && parsed.meta) {
         fm.writeString(cachePath, raw);
         return { state: parsed, offline: false };
@@ -2820,7 +2855,7 @@ function buildWidget(state, offline) {
     .sort((a, b) => a.mins - b.mins);
   const pcTodo = allToday.filter((t) => !t.done && !isPhoneFriendlyTask(t));
 
-  const fifteenMinLater = now.getTime() + 15 * 60 * 1000;
+  const fiveMinLater = now.getTime() + 5 * 60 * 1000;
   if (upcomingTimed.length > 0) {
     const nextMin = upcomingTimed[0].mins;
     const nextDt = new Date(
@@ -2831,9 +2866,9 @@ function buildWidget(state, offline) {
       nextMin % 60,
       0
     );
-    w.refreshAfterDate = new Date(Math.min(nextDt.getTime(), fifteenMinLater));
+    w.refreshAfterDate = new Date(Math.min(nextDt.getTime(), fiveMinLater));
   } else {
-    w.refreshAfterDate = new Date(fifteenMinLater);
+    w.refreshAfterDate = new Date(fiveMinLater);
   }
 
   const allTopics = (state.devopsWeeks || []).flatMap((wk) => wk.topics || []);
@@ -3008,6 +3043,17 @@ function buildWidget(state, offline) {
 
     footer.addSpacer();
 
+    const refreshBtn = footer.addStack();
+    refreshBtn.layoutHorizontally();
+    refreshBtn.centerAlignContent();
+    refreshBtn.setPadding(2, 5, 2, 5);
+    refreshBtn.backgroundColor = new Color("#334155", 0.5);
+    refreshBtn.cornerRadius = 6;
+    refreshBtn.url = \`scriptable:///run/\${encodeURIComponent(Script.name())}?action=refresh\`;
+    addSymbol(refreshBtn, "arrow.clockwise", 9.5, new Color("#cbd5e1"));
+
+    footer.addSpacer(8);
+
     const cta = footer.addStack();
     cta.layoutHorizontally();
     cta.centerAlignContent();
@@ -3023,9 +3069,8 @@ function buildWidget(state, offline) {
 
 const { state, offline } = await loadState();
 const widget = buildWidget(state, offline);
-if (config.runsInWidget) {
-  Script.setWidget(widget);
-} else {
+Script.setWidget(widget);
+if (!config.runsInWidget && args.queryParameters?.action !== "refresh") {
   await widget.presentMedium();
 }
 Script.complete();
@@ -3091,6 +3136,18 @@ document.addEventListener("click", (e) => {
   iframe.src = uri;
   document.body.appendChild(iframe);
   setTimeout(() => iframe.remove(), 1500);
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (dirty && !savingInFlight && state) {
+    saveStateNow(true);
+  }
+});
+
+window.addEventListener("pagehide", () => {
+  if (dirty && !savingInFlight && state) {
+    saveStateNow(true);
+  }
 });
 
 window.addEventListener("beforeunload", (e) => {
